@@ -30,14 +30,14 @@ FIREBASE_ADMIN_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE K
 
 ### 1.3 Razorpay Payment Gateway Credentials
 ```env
-NEXT_PUBLIC_RAZORPAY_KEY_ID=rzp_live_xxxxxxxxxxxxxx
-RAZORPAY_KEY_SECRET=xxxxxxxxxxxxxxxxxxxxxxxx
-RAZORPAY_WEBHOOK_SECRET=xxxxxxxxxxxxxxxxxxxxxxxx
+NEXT_PUBLIC_RAZORPAY_KEY_ID=REPLACE_WITH_RAZORPAY_KEY_ID
+RAZORPAY_KEY_SECRET=REPLACE_WITH_RAZORPAY_KEY_SECRET
+RAZORPAY_WEBHOOK_SECRET=REPLACE_WITH_RAZORPAY_KEY_SECRET
 ```
 
 ### 1.4 AI Provider API Keys
 ```env
-GROQ_API_KEY=gsk_xxxxxxxxxxxxxxxxxxxxxxxx
+GROQ_API_KEY=gsk_REPLACE_WITH_RAZORPAY_KEY_SECRET
 GEMINI_API_KEY=AIzaSyxxxxxxxxxxxxxxxxxxxxxx
 OPENAI_API_KEY=sk-proj-xxxxxxxxxxxxxxxxxxxx
 ```

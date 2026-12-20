@@ -21,10 +21,10 @@ Configure the following secrets in the Vercel Dashboard (`Settings` → `Environ
 
 ```bash
 # --- Razorpay Live Payment Gateway ---
-RAZORPAY_KEY_ID=rzp_live_xxxxxxxxxxxxxxxx
-RAZORPAY_KEY_SECRET=xxxxxxxxxxxxxxxxxxxxxxxx
-RAZORPAY_WEBHOOK_SECRET=xxxxxxxxxxxxxxxxxxxxxxxx
-NEXT_PUBLIC_RAZORPAY_KEY_ID=rzp_live_xxxxxxxxxxxxxxxx
+RAZORPAY_KEY_ID=REPLACE_WITH_RAZORPAY_KEY_ID
+RAZORPAY_KEY_SECRET=REPLACE_WITH_RAZORPAY_KEY_SECRET
+RAZORPAY_WEBHOOK_SECRET=REPLACE_WITH_RAZORPAY_KEY_SECRET
+NEXT_PUBLIC_RAZORPAY_KEY_ID=REPLACE_WITH_RAZORPAY_KEY_ID
 
 # --- Firebase Admin Privileged SDK ---
 FIREBASE_PROJECT_ID=thenijobs-9f01d
@@ -32,7 +32,7 @@ FIREBASE_CLIENT_EMAIL=firebase-adminsdk-xxxxx@thenijobs-9f01d.iam.gserviceaccoun
 FIREBASE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
 
 # --- Client Firebase Configuration ---
-NEXT_PUBLIC_FIREBASE_API_KEY=AIzaSyxxxxxxxxxxxxxxxxxxxxxxxx
+NEXT_PUBLIC_FIREBASE_API_KEY=AIzaSyREPLACE_WITH_RAZORPAY_KEY_SECRET
 NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN=thenijobs-9f01d.firebaseapp.com
 NEXT_PUBLIC_FIREBASE_PROJECT_ID=thenijobs-9f01d
 NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET=thenijobs-9f01d.firebasestorage.app
@@ -40,12 +40,12 @@ NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=xxxxxxxxxxxx
 NEXT_PUBLIC_FIREBASE_APP_ID=1:xxxxxxxxxxxx:web:xxxxxxxxxxxx
 
 # --- Scheduled Cron Security ---
-CRON_SECRET=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+CRON_SECRET=REPLACE_WITH_RAZORPAY_KEY_SECRETxxxxxxxx
 
 # --- Multi-Model AI Gateway ---
-GEMINI_API_KEY=AIzaSyxxxxxxxxxxxxxxxxxxxxxxxx
-GROQ_API_KEY=gsk_xxxxxxxxxxxxxxxxxxxxxxxx
-OPENAI_API_KEY=sk-proj-xxxxxxxxxxxxxxxxxxxxxxxx
+GEMINI_API_KEY=AIzaSyREPLACE_WITH_RAZORPAY_KEY_SECRET
+GROQ_API_KEY=gsk_REPLACE_WITH_RAZORPAY_KEY_SECRET
+OPENAI_API_KEY=sk-proj-REPLACE_WITH_RAZORPAY_KEY_SECRET
 
 # --- SMS & Voice OTP Telephony ---
 TWO_FACTOR_API_KEY=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx

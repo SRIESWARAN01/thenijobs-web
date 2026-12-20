@@ -1,7 +1,9 @@
 import { MetadataRoute } from 'next';
+import { connection } from 'next/server';
 import { getActiveJobsForSitemap, getVerifiedCompanySlugsForSitemap, getPublishedPortfolioSitesForSitemap, getPublicSeekerPortfoliosForSitemap, getAllMarketplaceItemParamsServer } from '@/lib/firebase/firestoreServer';
 import { LOCATIONS_DATA, CATEGORIES_LIST } from '@/components/seo/locationData';
 import { BUSINESS_CATEGORY_SITEMAP_SLUGS } from '@/lib/seo/businessCategories';
+import { prepareSitemap } from '@/lib/seo/sitemapXml';
 
 // SEO-ENGINE: Revalidate sitemap every hour so new jobs/companies/products appear
 // without requiring a redeploy. Previously force-static meant new content was invisible
@@ -50,6 +52,7 @@ function withLastModified(value: unknown): { lastModified?: Date } {
 }
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
+  if (process.env.FIRESTORE_EMULATOR_HOST && process.env.FIREBASE_PROJECT_ID?.startsWith('demo-')) await connection();
   const BASE = 'https://www.thenijobs.com';
 
   /**
@@ -203,7 +206,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     console.error('[Sitemap] Error fetching marketplace items:', error);
   }
 
-  return [
+  return prepareSitemap([
     ...staticPages,
     ...locationPages,
     ...locationCategoryPages,
@@ -213,6 +216,6 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     ...portfolioPages,
     ...seekerPortfolioPages,
     ...marketplaceItemPages,
-  ];
+  ]);
 }
 

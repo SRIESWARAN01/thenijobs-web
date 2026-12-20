@@ -96,13 +96,17 @@ export default function HeroSection() {
 
   return (
     <section className="relative isolate overflow-hidden pt-4 sm:pt-6 pb-8 sm:pb-12" style={{ fontFamily: "'Inter', sans-serif" }}>
-      {/* Background — photo layer (graceful no-op if the file isn't there yet) + a
-          left-to-right brand-gradient wash: opaque behind the text column for
-          legibility, fading out toward the right where the photo should read clearly. */}
-      <div className="absolute inset-0 -z-20 bg-cover bg-center opacity-90"
-        style={{ backgroundImage: "url('/images/hero-bg.webp')", backgroundPosition: 'center 35%' }}
-        aria-hidden
-      />
+      <picture aria-hidden className="absolute inset-0 -z-20 opacity-90">
+        <source media="(max-width: 639px)" srcSet="/images/hero-bg-mobile.webp" />
+        <img
+          src="/images/hero-bg.webp"
+          alt=""
+          width={1915}
+          height={821}
+          fetchPriority="high"
+          className="h-full w-full object-cover object-[center_35%]"
+        />
+      </picture>
       <div className="absolute inset-0 -z-10" style={{
         background: 'linear-gradient(100deg, rgba(248,250,252,0.97) 0%, rgba(248,250,252,0.9) 22%, rgba(248,250,252,0.62) 50%, rgba(248,250,252,0.42) 100%)'
       }} />

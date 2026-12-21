@@ -1,6 +1,10 @@
 # THENIJOBS SEO audit
 
-Snapshot: December 20, 2026. Production observations and local repair evidence are separate.
+Snapshot: December 21, 2026. Production observations and local repair evidence are separate.
+
+## Post-deployment verification
+
+Production deployment `8714465703` for commit `710fc93` is live on `https://www.thenijobs.com`. The sitemap returned HTTP 200 and parsed as XML with 207 URLs (19 business pages, 144 location/category pages, 12 company profiles, 6 jobs-family entries and the remaining hub/marketplace pages). Representative live pages returned 200 with self-canonicals: `/`, `/jobs`, `/businesses`, `/daily-jobs`, `/pricing`, `/contact`, `/jobs-in-theni` and `/jobs-in-theni/freshers`. The sample job detail contained one H1, `JobPosting` JSON-LD and company links; `/company/middle-mate` contained one H1. Unknown category content returns `noindex, nofollow`. This verifies technical crawlability and deployed output only; Google index coverage and ranking still require Search Console evidence.
 
 ## Production observations
 

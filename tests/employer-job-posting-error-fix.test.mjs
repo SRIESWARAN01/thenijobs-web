@@ -145,30 +145,19 @@ describe('THENIJOBS — Employer Job Posting Permanent Fix & Safe Response Suite
       assert.ok(content.includes('Access-Control-Allow-Headers'), 'OPTIONS must include Allow-Headers');
     });
 
-    test('calls syncClockSkew to prevent OAuth JWT rejection in serverless cold starts', () => {
-      assert.ok(content.includes('syncClockSkew'), 'Route must invoke syncClockSkew');
+    test('checks the session before acquiring write access', () => {
+      assert.ok(content.indexOf('await verifySession(request)') < content.indexOf('db = getAdminFirestore()'));
     });
 
     test('enforces Server-Side Authentication & Session Verification', () => {
-      assert.ok(
-        content.includes("authHeader.startsWith('Bearer ')") || content.includes('verifyIdToken'),
-        'Route must verify Authorization Bearer token'
-      );
-      assert.ok(
-        content.includes('status: 401'),
-        'Route must respond with 401 Unauthorized when session is unauthenticated'
-      );
+      const session = fs.readFileSync(path.join(projectRoot, 'src/lib/api/session.ts'), 'utf8');
+      assert.match(content, /if \(!session.authorized\) return session.response/);
+      assert.match(session, /verifyIdToken\(bearer, true\)/);
+      assert.match(session, /status: 401/);
     });
 
     test('verifies Company Authorization server-side across multi-key links', () => {
-      assert.ok(
-        content.includes('companyData.ownerId === userId') || content.includes('companyData.ownerId === authenticatedUid'),
-        'Must verify direct ownerId link'
-      );
-      assert.ok(
-        content.includes('userData?.companyId === companyId'),
-        'Must verify user document companyId link'
-      );
+      assert.match(content, /canManageCompanyJobs\(authenticatedUid, userDoc\.data\(\), companyData\)/);
       assert.ok(
         content.includes('status: 403'),
         'Must reject unauthorized callers with 403 Forbidden'
@@ -176,10 +165,8 @@ describe('THENIJOBS — Employer Job Posting Permanent Fix & Safe Response Suite
     });
 
     test('enforces Admin Approval requirement before allowing job creation', () => {
-      assert.ok(
-        content.includes("companyData.verificationStatus !== 'verified'") || content.includes('isCompanyVerified'),
-        'Must verify company admin approval'
-      );
+      const access = fs.readFileSync(path.join(projectRoot, 'src/lib/business/companyAccess.ts'), 'utf8');
+      assert.match(access, /isApprovedCompany\(company\)/);
       assert.ok(
         content.includes('locked: true'),
         'Must return locked status indicator for unapproved companies'
@@ -238,20 +225,20 @@ describe('THENIJOBS — Employer Job Posting Permanent Fix & Safe Response Suite
     });
 
     test('attaches Authorization Bearer token to backend request', () => {
-      assert.ok(content.includes('getIdToken()'), 'Must obtain Firebase user ID token');
-      assert.ok(content.includes('Authorization\': `Bearer ${idToken}`'), 'Must send Bearer token header');
+      const headers = fs.readFileSync(path.join(projectRoot, 'src/lib/api/sessionHeaders.ts'), 'utf8');
+      assert.match(content, /await sessionHeaders\(\)/);
+      assert.match(headers, /Authorization: `Bearer .*getIdToken\(\)/);
     });
 
     test('generates and sends idempotencyKey to API', () => {
-      assert.ok(content.includes('idempotencyKey'), 'Must generate idempotencyKey');
+      assert.match(content, /submission\.current\?\.payload !== payload/);
+      assert.match(content, /key: crypto\.randomUUID\(\)/);
       assert.ok(content.includes('x-idempotency-key'), 'Must send x-idempotency-key header');
     });
 
-    test('implements verified client Firestore fallback if backend serverless API fails', () => {
-      assert.ok(content.includes('fallbackJobPayload'), 'Must construct fallbackJobPayload');
-      assert.ok(content.includes("createDocument('jobs'"), 'Must call createDocument for fallback');
-      assert.ok(content.includes("approvalStatus: 'pending'"), 'Fallback must set pending approval');
-      assert.ok(content.includes('isActive: false'), 'Fallback must set isActive: false');
+    test('an unsuccessful backend response does not create a job from the browser', () => {
+      assert.match(content, /if \(!apiRes\.ok[\s\S]*throw new Error/);
+      assert.doesNotMatch(content, /createDocument\('jobs'|fallbackJobPayload/);
     });
 
     test('disables submit button while submission is in progress', () => {

@@ -2,7 +2,7 @@
 
 > **Platform:** THENIJOBS Hyperlocal Portal, Business Directory & Cross-Platform Mobile Ecosystem  
 > **Production URLs:** [www.thenijobs.com](https://www.thenijobs.com) (Canonical) | [www.thenijobs.in](https://www.thenijobs.in) (Alias 301 Redirect)  
-> **Official Helplines:** +91 93605 19460 / +91 70948 26886 | **Email:** info@thenijobs.com / support@thenijobs.com  
+> **Official Helplines:** +91 93605 19460 / +91 70948 26586 | **Email:** info@thenijobs.com / support@thenijobs.com  
 > **Stack:** Next.js 16.3.4 (App Router), React 19.2.4, TypeScript, Tailwind CSS v4, Firebase (Auth, Cloud Firestore, Storage), Razorpay API & Webhooks, Multi-Provider AI Gateway (Groq → Gemini → OpenAI), Bilingual English + Tamil UI.  
 > **Verification Status:** **100% Verified in Production (42/42 Automated Tests Passing, 0 Lint Errors, 0 TypeScript Errors, 318 Routes Compiled)**  
 > **Document Release:** Phase 5 Production Audit & Certification (October 2026)

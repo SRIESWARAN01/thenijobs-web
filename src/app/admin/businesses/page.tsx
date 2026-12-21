@@ -93,11 +93,22 @@ export default function BusinessesPage() {
   const { user: currentUser } = useAuth();
   const toast = useToast();
   const { data: rawBusinesses = [], loading, error: collectionError, refresh } = useCollection<BusinessDoc>('companies');
+  const { data: verification } = useCollection<{ id: string; proofType?: string; proofNumber?: string; gstNumber?: string; registrationNumber?: string }>(
+    'companyVerification',
+  );
 
   // Defensively normalize all company documents to ensure missing/null/numeric fields never crash React rendering
   const businesses = useMemo<BusinessDoc[]>(() => {
     if (!Array.isArray(rawBusinesses)) return [];
-    return rawBusinesses.map(b => ({
+    const proofByCompany = new Map(verification.map((record) => [record.id, record]));
+    return rawBusinesses.map((raw) => {
+      const proof = proofByCompany.get(raw.id);
+      const b = {
+        ...raw,
+        proofType: proof?.proofType || raw.proofType,
+        proofNumber: proof?.proofNumber || proof?.gstNumber || proof?.registrationNumber || raw.proofNumber,
+      };
+      return ({
       ...b,
       id: b.id || '',
       name: String(b.name || '').trim() || 'Unnamed Business',
@@ -133,8 +144,9 @@ export default function BusinessesPage() {
       tagline: String(b.tagline || '').trim(),
       proofType: String(b.proofType || '').trim(),
       proofNumber: b.proofNumber !== undefined && b.proofNumber !== null ? String(b.proofNumber).trim() : '',
-    }));
-  }, [rawBusinesses]);
+      });
+    });
+  }, [rawBusinesses, verification]);
 
   // ADMIN-QS-1: seeds from the admin quick-search's own `?q=` link. A plain window.location read
   // (not next/navigation's useSearchParams, unused anywhere else in this app and requiring a new
@@ -185,46 +197,6 @@ export default function BusinessesPage() {
       setDeleteLoading(false);
     }
   };
-
-  // Auto-Clean All Duplicates
-  const [cleaningDuplicates, setCleaningDuplicates] = useState(false);
-
-  const handleAutoCleanDuplicates = async () => {
-    if (!confirm('This will keep the verified or most complete copy for each business and permanently delete all duplicate company entries from Firestore. Proceed?')) return;
-
-    setCleaningDuplicates(true);
-    try {
-      const groups = new Map<string, BusinessDoc[]>();
-      businesses.forEach(b => {
-        const p = (b.phone || '').replace(/\D/g, '');
-        const key = p.length === 10 ? `phone_${p}` : `name_${(b.name || '').trim().toLowerCase()}`;
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key)!.push(b);
-      });
-
-      let removedCount = 0;
-      for (const [, list] of groups.entries()) {
-        if (list.length > 1) {
-          list.sort((a, b) => {
-            if (a.verificationStatus === 'verified' && b.verificationStatus !== 'verified') return -1;
-            if (b.verificationStatus === 'verified' && a.verificationStatus !== 'verified') return 1;
-            return (b.address?.length || 0) - (a.address?.length || 0);
-          });
-          const toDelete = list.slice(1);
-          for (const item of toDelete) {
-            await deleteCompany(item.id, currentUser?.uid || 'admin');
-            removedCount++;
-          }
-        }
-      }
-      toast.success('Duplicates Cleaned! 🧹', `Successfully removed ${removedCount} duplicate company profiles.`);
-    } catch (err: any) {
-      toast.error('Clean duplicates failed: ' + err.message);
-    } finally {
-      setCleaningDuplicates(false);
-    }
-  };
-
 
   // Edit Business Modal State
   const [editingBiz, setEditingBiz] = useState<BusinessDoc | null>(null);
@@ -407,7 +379,7 @@ export default function BusinessesPage() {
   const doApprove = async (biz: BusinessDoc) => {
     setActionLoading(biz.id);
     try {
-      await approveCompany(biz.id, currentUser?.uid || 'admin');
+      await approveCompany(biz.id);
       toast.success('Business Approved! 🎉', `${biz.name} is now verified. Employer access enabled.`);
 
       // Optional WhatsApp congratulatory trigger
@@ -711,15 +683,6 @@ export default function BusinessesPage() {
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={handleAutoCleanDuplicates}
-            disabled={cleaningDuplicates}
-            className="px-4 py-2.5 rounded-2xl bg-purple-700 text-white text-xs font-bold hover:bg-purple-800 disabled:opacity-50 flex items-center gap-2 shrink-0 transition-all shadow-xs"
-          >
-            {cleaningDuplicates ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
-            Auto-Clean All Duplicate Records
-          </button>
         </div>
       )}
 

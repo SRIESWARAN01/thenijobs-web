@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { connection } from 'next/server';
 import Header from '@/components/navigation/Header';
 import AnnouncementBar from '@/components/home/AnnouncementBar';
 import HeroSection from '@/components/home/HeroSection';
@@ -16,6 +17,8 @@ import FAQSection, { HOMEPAGE_FAQS } from '@/components/home/FAQSection';
 import FinalCTA from '@/components/home/FinalCTA';
 import HomeFooter from '@/components/home/HomeFooter';
 import ClientFloatingWidgets from '@/components/home/ClientFloatingWidgets';
+import { getCompaniesForBrowse, getPublicJobsServer } from '@/lib/firebase/firestoreServer';
+import { jobBrowseCard, type ServerJobData } from '@/lib/seo/publicData';
 import { toJsonLdScript } from '@/lib/seo/jsonLd';
 import { buildPageMetadata } from '@/lib/seo/metadata';
 import { generateLocalBusinessSchema, generateFaqSchema, generateOrganizationSchema } from '@/lib/seo/schemas';
@@ -71,7 +74,32 @@ const homeStructuredData = {
   ],
 };
 
-export default function HomePage() {
+export default async function HomePage() {
+  // The homepage used to render its job and company cards only after hydration,
+  // which left crawlers with a heading and no listings. Render the same cards on
+  // the server from the shared public projection; the client components keep
+  // their interactive behaviour and still fetch on their own if this fails.
+  await connection();
+  let openings: ReturnType<typeof jobBrowseCard>[] | undefined;
+  let companies: Awaited<ReturnType<typeof getCompaniesForBrowse>> | undefined;
+  let employers: Array<{ id: string; slug: string; name: string; logoUrl?: string; initials: string }> | undefined;
+  try {
+    const [jobs, directory] = await Promise.all([getPublicJobsServer(), getCompaniesForBrowse()]);
+    const ranked = [...jobs].sort((a: ServerJobData, b: ServerJobData) => {
+      if (a.isUrgent !== b.isUrgent) return a.isUrgent ? -1 : 1;
+      return (b.postedDate || '').localeCompare(a.postedDate || '');
+    });
+    openings = ranked.slice(0, 6).map(jobBrowseCard);
+    companies = directory.slice(0, 8);
+    employers = companies.map((company) => ({
+      id: company.id, slug: company.slug, name: company.name,
+      logoUrl: company.logoUrl || undefined, initials: company.logo,
+    }));
+  } catch {
+    // Public Firestore reads are best-effort here; the sections fall back to
+    // their own client-side load instead of failing the whole homepage.
+  }
+
   return (
     <main className="min-h-screen" style={{ background: '#F8FAFC' }}>
       <script
@@ -82,14 +110,14 @@ export default function HomePage() {
       <AnnouncementBar />
       <HeroSection />
 
-      <TrustedEmployersStrip />
-      <TrendingJobs />
+      <TrustedEmployersStrip employers={employers} />
+      <TrendingJobs initialJobs={openings} />
       <CategoriesSection />
       <LocationsSection />
       <WhySection />
       <HowItWorksSection />
       <JobSeekerEmployerCTA />
-      <FeaturedBusinesses />
+      <FeaturedBusinesses companies={companies} />
       <ServicesSection />
       <FAQSection />
       <FinalCTA />

@@ -1011,7 +1011,7 @@ export default function CompanyProfileEditor({ initialCompany, title, descriptio
                   <div className="relative">
                     <MessageCircle size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-emerald-500" />
                     <input id="company-profile-editor-whatsapp-number"
-                      type="tel" placeholder="+91 70948 26886"
+                      type="tel" placeholder="+91 70948 26586"
                       value={company.whatsapp}
                       onChange={(e) => update('whatsapp', e.target.value)}
                       className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-white border border-gray-300 text-base sm:text-xs sm:text-sm text-gray-900 placeholder:text-slate-500 focus:border-blue-600 outline-none font-medium font-mono"

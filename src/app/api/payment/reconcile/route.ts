@@ -1,68 +1,44 @@
-import { NextResponse } from 'next/server';
-import { getOrReconcilePaymentStatus } from '@/lib/firebase/paymentAdminService';
+import { getAdminFirestore } from '@/lib/firebase/firebaseAdmin';
+import { formatVerifiedPayment } from '@/lib/firebase/paymentAdminService';
+import { isOrderId, isPaymentId } from '@/lib/firebase/razorpay';
+import { mayReadPayment, paymentErrorResponse, paymentResponse, reconcileCheckout } from '@/lib/api/paymentRoutes';
 import { safeReadRequestBody } from '@/lib/api/safeResponse';
+import { verifySession } from '@/lib/api/session';
 
-/**
- * Payment Reconciliation API
- *
- * GET /api/payment/reconcile?orderId=...&paymentId=...
- * POST /api/payment/reconcile { orderId, paymentId }
- *
- * Enables frontend and administrators to verify and recover in-flight transactions:
- * 1. Checks if payment is recorded as 'captured' in Firestore.
- * 2. If missing from Firestore, queries Razorpay REST API directly.
- * 3. If Razorpay confirms status is 'captured', securely creates all Firestore records
- *    and returns receiptData ready for immediate PDF download.
- */
 export async function GET(request: Request) {
-  const { searchParams } = new URL(request.url);
-  const orderId = searchParams.get('orderId') || undefined;
-  const paymentId = searchParams.get('paymentId') || undefined;
+  const session = await verifySession(request);
+  if (!session.authorized) return session.response;
 
-  if (!orderId && !paymentId) {
-    return NextResponse.json({ success: false, error: 'orderId or paymentId is required' }, { status: 400 });
+  const params = new URL(request.url).searchParams;
+  const orderId = params.get('orderId');
+  const paymentId = params.get('paymentId');
+  if ((!orderId && !paymentId) || (orderId && !isOrderId(orderId)) || (paymentId && !isPaymentId(paymentId))) {
+    return paymentResponse({ error: 'A valid order or payment reference is required.' }, 400);
   }
 
   try {
-    const result = await getOrReconcilePaymentStatus(orderId, paymentId);
-    return NextResponse.json(result, { headers: { 'Content-Type': 'application/json; charset=utf-8' } });
-  } catch (err: any) {
-    console.error('[Payment Reconcile GET Error]:', err);
-    return NextResponse.json(
-      { success: false, error: err?.message || 'Reconciliation error' },
-      { status: 500, headers: { 'Content-Type': 'application/json; charset=utf-8' } }
-    );
+    const db = getAdminFirestore();
+    const payments = db.collection('payments');
+    const record = paymentId
+      ? (await payments.doc(paymentId).get()).data()
+      : (await payments.where('orderId', '==', orderId).where('userId', '==', session.uid)
+        .where('status', '==', 'captured').limit(1).get()).docs[0]?.data();
+    if (record && (record.status === 'captured' || record.status === 'paid') &&
+        (!orderId || record.orderId === orderId) && await mayReadPayment(session.uid, record)) {
+      return paymentResponse({ exists: true, ...formatVerifiedPayment(record) });
+    }
+    return paymentResponse({ exists: false, isPaid: false });
+  } catch (error) {
+    return paymentErrorResponse(error);
   }
 }
 
 export async function POST(request: Request) {
-  try {
-    const body = await safeReadRequestBody<{ orderId?: string; paymentId?: string }>(request, {});
-    const orderId = body.orderId || undefined;
-    const paymentId = body.paymentId || undefined;
-
-    if (!orderId && !paymentId) {
-      return NextResponse.json({ success: false, error: 'orderId or paymentId is required' }, { status: 400 });
-    }
-
-    const result = await getOrReconcilePaymentStatus(orderId, paymentId);
-    return NextResponse.json(result, { headers: { 'Content-Type': 'application/json; charset=utf-8' } });
-  } catch (err: any) {
-    console.error('[Payment Reconcile POST Error]:', err);
-    return NextResponse.json(
-      { success: false, error: err?.message || 'Reconciliation error' },
-      { status: 500, headers: { 'Content-Type': 'application/json; charset=utf-8' } }
-    );
+  const session = await verifySession(request);
+  if (!session.authorized) return session.response;
+  const { orderId, paymentId } = await safeReadRequestBody<{ orderId?: unknown; paymentId?: unknown }>(request, {});
+  if (!isOrderId(orderId) || !isPaymentId(paymentId)) {
+    return paymentResponse({ success: false, error: 'Valid payment and order references are required.' }, 400);
   }
-}
-
-export async function OPTIONS() {
-  return new NextResponse(null, {
-    status: 204,
-    headers: {
-      Allow: 'POST, GET, OPTIONS',
-      'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-    },
-  });
+  return reconcileCheckout(session.uid, orderId, paymentId, 'reconcile');
 }

@@ -1,13 +1,14 @@
 import { initializeApp, getApps, getApp, type FirebaseApp } from 'firebase/app';
-import { getAuth, type Auth } from 'firebase/auth';
+import { connectAuthEmulator, getAuth, type Auth } from 'firebase/auth';
 import {
   getFirestore,
+  connectFirestoreEmulator,
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
   type Firestore,
 } from 'firebase/firestore';
-import { getStorage, type FirebaseStorage } from 'firebase/storage';
+import { connectStorageEmulator, getStorage, type FirebaseStorage } from 'firebase/storage';
 import { getAnalytics, isSupported } from 'firebase/analytics';
 
 /**
@@ -24,6 +25,9 @@ const firebaseConfig = {
   measurementId: process.env.NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID || '',
   databaseURL: process.env.NEXT_PUBLIC_FIREBASE_DATABASE_URL || '',
 };
+
+const useEmulators = process.env.NEXT_PUBLIC_FIREBASE_EMULATORS === 'true' && firebaseConfig.projectId.startsWith('demo-');
+const connectedEmulatorApps = new WeakSet<FirebaseApp>();
 
 // ─── Real Firebase Singleton Instances ─────────────────────────────────────────
 
@@ -97,6 +101,12 @@ function createStorage(): FirebaseStorage {
 
 export const db: Firestore = createFirestore();
 export const storage: FirebaseStorage = createStorage();
+if (typeof window !== 'undefined' && useEmulators && !connectedEmulatorApps.has(app)) {
+  connectAuthEmulator(auth, 'http://127.0.0.1:19099');
+  connectFirestoreEmulator(db, '127.0.0.1', 18080);
+  connectStorageEmulator(storage, '127.0.0.1', 19199);
+  connectedEmulatorApps.add(app);
+}
 // SEC-3: the Realtime Database client was constructed here on every page load and exported
 // through getFirebaseRtdb(), and nothing in src/ ever used either. Its SDK was shipping in
 // the shared chunk that every page downloads. NEXT_PUBLIC_FIREBASE_DATABASE_URL is left in

@@ -1,11 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { db } from '@/lib/firebase/config';
-import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
-import { SUBSCRIPTION_PLANS, FEATURE_ACCESS_MATRIX_20_ROWS, FeatureMatrixRow } from '@/lib/constants';
+import { getAdminFirestore } from '@/lib/firebase/firebaseAdmin';
+import { getSubscriptionCatalog, PLAN_SETTINGS_PATH } from '@/lib/firebase/subscriptionCatalog';
+import { verifyAdminAuth } from '@/lib/api/adminAuth';
+import { SUBSCRIPTION_PLANS, FEATURE_ACCESS_MATRIX_20_ROWS, FREE_TRIAL_DURATION_DAYS } from '@/lib/constants';
 import { safeReadRequestBody } from '@/lib/api/safeResponse';
-
-const SETTINGS_DOC = 'platformSettings';
-const PLANS_SUBDOC = 'subscriptionPlans';
 
 /**
  * GET /api/admin/plans
@@ -13,53 +11,9 @@ const PLANS_SUBDOC = 'subscriptionPlans';
  */
 export async function GET() {
   try {
-    let customPlans: any = {};
-    let customMatrix: any[] = [];
-    try {
-      const snap = await getDoc(doc(db, SETTINGS_DOC, PLANS_SUBDOC));
-      if (snap.exists()) {
-        const data = snap.data();
-        customPlans = data?.plans || {};
-        customMatrix = Array.isArray(data?.featureMatrix) ? data.featureMatrix : [];
-      }
-    } catch (dbErr) {
-      console.warn('[Admin Plans API] Could not read custom plans, using defaults:', dbErr);
-    }
-
-    // Merge default plans with custom overrides
-    const plans = SUBSCRIPTION_PLANS.map((defaultPlan) => {
-      const override = customPlans[defaultPlan.slug] || customPlans[defaultPlan.id] || {};
-      return {
-        ...defaultPlan,
-        ...override,
-        price: typeof override.price === 'number' ? override.price : defaultPlan.price,
-        monthlyEquivalent: Math.round(
-          (typeof override.price === 'number' ? override.price : defaultPlan.price) / 12
-        ),
-        dailyEquivalent: Number(
-          ((typeof override.price === 'number' ? override.price : defaultPlan.price) / 365).toFixed(2)
-        ),
-        isActive: override.isActive !== false,
-      };
-    });
-
-    // Merge feature matrix
-    const customMatrixMap = new Map<string, FeatureMatrixRow>();
-    customMatrix.forEach((row) => {
-      if (row?.id) customMatrixMap.set(row.id, row);
-    });
-
-    const featureMatrix = FEATURE_ACCESS_MATRIX_20_ROWS.map((defaultRow) => {
-      const override = customMatrixMap.get(defaultRow.id);
-      if (!override) return defaultRow;
-      return {
-        ...defaultRow,
-        basic: { ...defaultRow.basic, ...(override.basic || {}) },
-        standard: { ...defaultRow.standard, ...(override.standard || {}) },
-        premium: { ...defaultRow.premium, ...(override.premium || {}) },
-        enterprise: { ...defaultRow.enterprise, ...(override.enterprise || {}) },
-      };
-    });
+    const { plans, settings, featureMatrix } = await getSubscriptionCatalog();
+    const customPlans = settings?.plans || {};
+    const customMatrix = Array.isArray(settings?.featureMatrix) ? settings.featureMatrix : [];
 
     return NextResponse.json({
       success: true,
@@ -84,34 +38,21 @@ export async function GET() {
  */
 export async function PUT(req: NextRequest) {
   try {
-    // 1. Verify Authorization Header
-    const authHeader = req.headers.get('authorization');
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return NextResponse.json(
-        { success: false, error: 'Admin authorization required' },
-        { status: 401 }
-      );
-    }
-
-    const token = authHeader.split('Bearer ')[1]?.trim();
-    if (!token) {
-      return NextResponse.json(
-        { success: false, error: 'Invalid admin credentials' },
-        { status: 401 }
-      );
-    }
+    const admin = await verifyAdminAuth(req);
+    if (!admin.authorized) return admin.response;
+    const settingsRef = getAdminFirestore().doc(PLAN_SETTINGS_PATH);
 
     const body = await safeReadRequestBody<any>(req, {});
     const { plans, featureMatrix, resetToDefault } = body;
 
     // Reset workflow
     if (resetToDefault === true) {
-      await setDoc(doc(db, SETTINGS_DOC, PLANS_SUBDOC), {
+      await settingsRef.set({
         plans: {},
         featureMatrix: [],
-        updatedAt: serverTimestamp(),
-        resetToDefaultAt: serverTimestamp(),
-      });
+        updatedAt: new Date(),
+        resetToDefaultAt: new Date(),
+      }, { mergeFields: ['plans', 'featureMatrix', 'updatedAt', 'resetToDefaultAt'] });
       return NextResponse.json({
         success: true,
         message: 'Subscription plans and feature matrix successfully reset to system defaults.',
@@ -121,8 +62,8 @@ export async function PUT(req: NextRequest) {
     }
 
     const updatesToSave: Record<string, any> = {
-      updatedAt: serverTimestamp(),
-      updatedVia: 'admin_portal_plan_editor',
+      updatedAt: new Date(),
+      updatedBy: admin.uid,
     };
 
     // If plans provided, sanitize and validate
@@ -130,10 +71,13 @@ export async function PUT(req: NextRequest) {
       const plansToSave: Record<string, any> = {};
 
       for (const p of plans) {
-        const slug = (p.slug || p.id || '').toLowerCase();
-        if (!slug) continue;
+        const slug = typeof p?.slug === 'string' ? p.slug.toLowerCase() : '';
+        if (!SUBSCRIPTION_PLANS.some((plan) => plan.slug === slug)) {
+          return NextResponse.json({ success: false, error: 'Unknown subscription plan.' }, { status: 400 });
+        }
 
-        if (typeof p.price !== 'number' || p.price < 0) {
+        if (typeof p.price !== 'number' || !Number.isFinite(p.price) || p.price < 0 || p.price > 1_000_000 ||
+            Math.abs(p.price * 100 - Math.round(p.price * 100)) > 0.000001) {
           return NextResponse.json(
             { success: false, error: `Invalid price for plan ${slug}. Must be a positive number.` },
             { status: 400 }
@@ -144,7 +88,7 @@ export async function PUT(req: NextRequest) {
           name: String(p.name || '').trim(),
           price: p.price,
           period: p.period || 'year',
-          trialDurationDays: typeof p.trialDurationDays === 'number' ? p.trialDurationDays : 15,
+          trialDurationDays: typeof p.trialDurationDays === 'number' ? p.trialDurationDays : FREE_TRIAL_DURATION_DAYS,
           isActive: p.isActive !== false,
           features: Array.isArray(p.features) ? p.features.map(String) : [],
           notIncluded: Array.isArray(p.notIncluded) ? p.notIncluded.map(String) : [],
@@ -152,13 +96,8 @@ export async function PUT(req: NextRequest) {
           badge: String(p.badge || ''),
           bestFor: String(p.bestFor || ''),
           // Custom feature limits
-          activeJobLimit: typeof p.activeJobLimit === 'number' ? p.activeJobLimit : undefined,
-          productLimit: typeof p.productLimit === 'number' ? p.productLimit : undefined,
-          serviceLimit: typeof p.serviceLimit === 'number' ? p.serviceLimit : undefined,
-          galleryLimit: typeof p.galleryLimit === 'number' ? p.galleryLimit : undefined,
-          videoLimit: typeof p.videoLimit === 'number' ? p.videoLimit : undefined,
-          branchLimit: typeof p.branchLimit === 'number' ? p.branchLimit : undefined,
-          staffLimit: typeof p.staffLimit === 'number' ? p.staffLimit : undefined,
+          ...Object.fromEntries(['activeJobLimit', 'productLimit', 'serviceLimit', 'galleryLimit', 'videoLimit', 'branchLimit', 'staffLimit']
+            .filter((key) => Number.isInteger(p[key])).map((key) => [key, p[key]])),
         };
       }
 
@@ -191,7 +130,7 @@ export async function PUT(req: NextRequest) {
     }
 
     // Persist to Firestore platformSettings/subscriptionPlans
-    await setDoc(doc(db, SETTINGS_DOC, PLANS_SUBDOC), updatesToSave, { merge: true });
+    await settingsRef.set(updatesToSave, { merge: true });
 
     return NextResponse.json({
       success: true,

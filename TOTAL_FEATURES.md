@@ -3,7 +3,7 @@
 > **The Unified Hyperlocal Job Portal, Business Directory, Service Marketplace & Digital Website Builder for Theni District & Tamil Nadu**  
 > **Ecosystem:** Next.js 16.3.4 Production Web Platform (Responsive Desktop, Tablet & Mobile PWA) + Firebase Cloud Backend  
 > **Production URLs:** [www.thenijobs.com](https://www.thenijobs.com) | [www.thenijobs.in](https://www.thenijobs.in)  
-> **Official Helplines:** +91 93605 19460 / +91 70948 26886 | **Email:** info@thenijobs.com / support@thenijobs.com  
+> **Official Helplines:** +91 93605 19460 / +91 70948 26586 | **Email:** info@thenijobs.com / support@thenijobs.com  
 > **Headquarters:** North Street, A.M. Patty, Uthamapalayam, Theni District, Tamil Nadu - 625533, India  
 > **Verification Status:** **ALL OK — Production Verified (100% Pass in 453 Automated Test Suites, 0 TypeScript Errors, 0 ESLint Errors, 0 Next.js Build Warnings)**  
 > **Last Comprehensive Audit:** November 2026 Production Release

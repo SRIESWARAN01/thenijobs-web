@@ -4,9 +4,11 @@ import { useState } from 'react';
 import { Check, Star, Award, Zap, Loader2, Crown, CheckCircle2, Download } from 'lucide-react';
 import { Button, Card, PageHeader, PageShell, Pill } from '@/components/dashboard';
 import { useAuth } from '@/hooks/useAuth';
-import { useDocument } from '@/hooks/useFirestore';
+import { useCollection, useDocument } from '@/hooks/useFirestore';
 import PaymentCheckoutModal, { PlanDetails } from '@/components/payment/PaymentCheckoutModal';
-import { generatePaymentReceiptPDF, ReceiptData } from '@/lib/pdf/receiptGenerator';
+import { downloadReceipt } from '@/lib/api/downloadReceipt';
+import { where } from 'firebase/firestore';
+import { toDate } from '@/lib/firestoreTime';
 import { useToast } from '@/contexts/ToastContext';
 
 const BENEFITS = [
@@ -28,43 +30,20 @@ export default function SeekerSubscriptionPage() {
   // Fetch seekerProfile to see if they have any active subscription
   const { data: profile, loading } = useDocument<{ isPremium?: boolean; premiumStartDate?: any; premiumEndDate?: any }>('seekerProfiles', uid);
 
-  const isPremium = profile?.isPremium === true;
+  const { data: payments } = useCollection<{ id: string; plan?: string; paymentId?: string; status: string; createdAt?: string }>(
+    'payments', [where('userId', '==', uid || '')], { skip: !uid },
+  );
+  const latestPayment = payments.filter((payment) => payment.status === 'captured' &&
+    ['seeker_pro', 'seeker-premium'].includes(payment.plan ?? '')).sort((a, b) =>
+    (toDate(b.createdAt)?.getTime() ?? 0) - (toDate(a.createdAt)?.getTime() ?? 0))[0];
+  const isPremium = profile?.isPremium === true && (toDate(profile.premiumEndDate)?.getTime() ?? 0) > Date.now();
 
   const handleDownloadReceipt = async () => {
     setDownloadingReceipt(true);
     try {
-      const now = new Date();
-      const exp = new Date();
-      exp.setMonth(now.getMonth() + 3);
-
-      const startDateStr = profile?.premiumStartDate?.toDate?.()
-        ? profile.premiumStartDate.toDate().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
-        : now.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
-
-      const endDateStr = profile?.premiumEndDate?.toDate?.()
-        ? profile.premiumEndDate.toDate().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
-        : exp.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
-
-      const receiptData: ReceiptData = {
-        receiptNo: `THENI-REC-${uid ? uid.replace(/[^a-zA-Z0-9]/g, '').slice(-6).toUpperCase() : 'SEEKER'}`,
-        planName: 'Pro Candidate',
-        planSlug: 'seeker_pro',
-        amount: 199,
-        startDate: startDateStr,
-        expiryDate: endDateStr,
-        date: now.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
-        billedTo: user?.displayName || user?.email || 'Job Seeker',
-        phone: (user as any)?.phoneNumber || (user as any)?.phone || '',
-        email: user?.email || '',
-        paymentMethod: 'Razorpay 256-Bit SSL (UPI / Cards)',
-        status: 'PAID / ACTIVE',
-        sloganText: 'கற்றலுக்கு எல்லையில்லை, வாய்ப்புகளுக்கு பஞ்சமில்லை',
-        sloganLanguage: 'ta',
-      };
-
-      const pdf = await generatePaymentReceiptPDF(receiptData);
-      pdf.save(`THENIJOBS_Receipt_${receiptData.receiptNo}.pdf`);
-      toast.success('🎉 Official Receipt Downloaded Successfully!');
+      if (!latestPayment) throw new Error('No verified payment is available.');
+      await downloadReceipt(latestPayment.paymentId || latestPayment.id);
+      toast.success('Receipt downloaded.');
     } catch (err: any) {
       console.error('Receipt download error:', err);
       toast.error('Download Failed', 'Could not generate receipt PDF. Please try again.');

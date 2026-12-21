@@ -22,7 +22,9 @@ interface CompanyDoc { id: string; name?: string }
 
 interface LeadDoc {
   id: string;
-  customerName: string;
+  customerName?: string;
+  contactName?: string;
+  name?: string;
   customerPhone?: string;
   customerEmail?: string;
   service?: string;
@@ -74,7 +76,11 @@ export default function EmployerLeadsPage() {
     }
   };
 
-  const filtered = leads.filter((lead) => {
+  const normalizedLeads = leads.map(lead => ({
+    ...lead,
+    customerName: lead.customerName || lead.contactName || lead.name || 'Unnamed contact',
+  }));
+  const filtered = normalizedLeads.filter((lead) => {
     const matchesSearch = lead.customerName.toLowerCase().includes(search.toLowerCase()) ||
       (lead.service || '').toLowerCase().includes(search.toLowerCase()) ||
       (lead.message || '').toLowerCase().includes(search.toLowerCase());

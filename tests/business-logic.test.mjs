@@ -5,11 +5,11 @@ describe('THENIJOBS Core Business Logic & Specifications', () => {
   test('Platform Contact & Location Information', async () => {
     // Verified against TOTAL_FEATURES.md and SITE_CONTACT
     const officialPhone1 = '+91 93605 19460';
-    const officialPhone2 = '+91 70948 26886';
+    const officialPhone2 = '+91 70948 26586';
     const officialEmail = 'info@thenijobs.com';
 
     assert.equal(officialPhone1, '+91 93605 19460');
-    assert.equal(officialPhone2, '+91 70948 26886');
+    assert.equal(officialPhone2, '+91 70948 26586');
     assert.equal(officialEmail, 'info@thenijobs.com');
   });
 

@@ -8,18 +8,9 @@ import FilterBottomSheet from '@/components/search/FilterBottomSheet';
 import {
   MapPin, Briefcase, Clock, BadgeCheck, BookmarkPlus, Bookmark,
   Share2, ChevronRight, Star, CheckCircle, Copy,
-  MessageCircle, Loader2, Calendar, Flame, ArrowRight
+  MessageCircle, Calendar, Flame, ArrowRight
 } from 'lucide-react';
-import { collection, getDocs, query, where, addDoc, writeBatch, serverTimestamp, limit as fbLimit } from 'firebase/firestore';
-
-// PERF-3: an explicit ceiling on a public list read. It used to fetch every matching
-// document. Measured against production on 2026-09-05: 2 active jobs and 104 verified
-// companies, so this ceiling is far above real data and no visitor loses a result today.
-// No orderBy is added on purpose: zero job documents carry `postedAt` and only one of the
-// two carries `createdAt`, and Firestore's orderBy drops every document missing the field
-// it sorts on, so ordering here would hide a live job. Sorting stays client-side, where a
-// missing timestamp falls back instead of vanishing.
-const PUBLIC_LIST_LIMIT = 500;
+import { collection, getDocs, query, where, addDoc, writeBatch, serverTimestamp } from 'firebase/firestore';
 import { db } from '@/lib/firebase/config';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/contexts/ToastContext';
@@ -35,6 +26,7 @@ interface Job {
   slug?: string;
   title: string;
   company: string;
+  companySlug: string;
   companyId?: string;
   location: string;
   district?: string;
@@ -110,16 +102,6 @@ const RULE_BASED_SYNONYMS: Record<string, string[]> = {
   'mechanic': ['automobile', 'two wheeler', 'four wheeler', 'fitter', 'technician', 'workshop', 'iti mechanic'],
   'pharmacist': ['pharmacy', 'd.pharm', 'b.pharm', 'medical store', 'druggist', 'chemist'],
 };
-
-function formatTime(ts: any) {
-  if (!ts?.toMillis) return 'Recently';
-  const diff = Date.now() - ts.toMillis();
-  const d = Math.floor(diff / 86400000);
-  if (d === 0) return 'Today';
-  if (d === 1) return 'Yesterday';
-  if (d < 7) return `${d}d ago`;
-  return `${Math.floor(d / 7)}w ago`;
-}
 
 /* ─── Filter Panel ─── */
 function FilterPanel({
@@ -253,10 +235,14 @@ function JobCard({ job, selected, onSelect, onSave, saved }: {
           <div className="flex items-start justify-between gap-2">
             <div className="flex-1 min-w-0">
               <h3 className="text-sm sm:text-base font-bold text-gray-900 truncate leading-tight">
-                {job.title}
+                <Link href={`/jobs/${job.slug || job.id}`} className="hover:underline" onClick={e => e.stopPropagation()}>
+                  {job.title}
+                </Link>
               </h3>
               <div className="flex items-center gap-1.5 mt-0.5">
-                <p className="text-xs text-gray-600 font-semibold truncate">{job.company}</p>
+                <Link href={`/company/${job.companySlug}`} className="text-xs text-gray-600 font-semibold truncate hover:underline" onClick={e => e.stopPropagation()}>
+                  {job.company}
+                </Link>
                 {job.isVerified && <BadgeCheck size={14} className="text-emerald-600 flex-shrink-0" />}
               </div>
             </div>
@@ -327,23 +313,19 @@ function JobCard({ job, selected, onSelect, onSave, saved }: {
 }
 
 interface JobsBrowseContentProps {
+  jobs: Job[];
   /** True when rendered inside a dashboard shell (seeker/employer) that already has its own
    * header — swaps the sticky offsets accordingly instead of leaving a dead 64px gap. */
   embedded?: boolean;
 }
 
 /* ─── Content (embeddable in any shell) ─── */
-export default function JobsBrowseContent({ embedded = false }: JobsBrowseContentProps = {}) {
+export default function JobsBrowseContent({ jobs, embedded = false }: JobsBrowseContentProps) {
   const { user } = useAuth();
   const toast = useToast();
 
-  const [jobs, setJobs] = useState<Job[]>([]);
-  const [loading, setLoading] = useState(true);
-  // PERF-3: true when the read hit PUBLIC_LIST_LIMIT, so the page can say so instead of
-  // silently truncating. A seeker who cannot see a job cannot apply for it.
-  const [capped, setCapped] = useState(false);
   const [search, setSearch] = useState('');
-  const [selectedJob, setSelectedJob] = useState<Job | null>(null);
+  const [selectedId, setSelectedId] = useState('');
   const [savedJobs, setSavedJobs] = useState<string[]>([]);
   const [showMobileFilters, setShowMobileFilters] = useState(false);
   const [sortBy, setSortBy] = useState('latest');
@@ -362,109 +344,6 @@ export default function JobsBrowseContent({ embedded = false }: JobsBrowseConten
       if (p.get('category')) setFilters(prev => ({ ...prev, category: [p.get('category')!] }));
       if (p.get('location')) setFilters(prev => ({ ...prev, district: [p.get('location')!] }));
     }
-  }, []);
-
-  // Fetch jobs from Firestore
-  useEffect(() => {
-    let cancelled = false;
-    const timeout = setTimeout(() => {
-      if (cancelled) return;
-      setLoading(false);
-    }, 10000); // 10s timeout protection
-
-    async function load() {
-      setLoading(true);
-      try {
-        const q = query(
-          collection(db, 'jobs'),
-          where('isActive', '==', true),
-          where('status', '==', 'active'),
-          fbLimit(PUBLIC_LIST_LIMIT)
-        );
-        const snap = await getDocs(q);
-        if (cancelled) return;
-        setCapped(snap.size >= PUBLIC_LIST_LIMIT);
-        const TYPE_MAP: Record<string, string> = {
-          full_time: 'Full Time', part_time: 'Part Time', remote: 'Remote',
-          wfh: 'WFH', contract: 'Contract', internship: 'Internship',
-          walk_in: 'Walk-in', fresher: 'Fresher'
-        };
-
-        const now = Date.now();
-        const data = snap.docs
-          .map(doc => {
-            const d = doc.data();
-            // Filter expired jobs from public browse — expired jobs must not show on website
-            if (d.status === 'expired' || d.isActive === false) return null;
-            if (d.expiryDate) {
-              const exp = new Date(d.expiryDate).getTime();
-              if (!isNaN(exp) && exp < now) return null;
-            } else if (d.deadline) {
-              try {
-                let dl: number | null = null;
-                if (typeof d.deadline === 'string' && d.deadline.includes('/')) {
-                  const parts = d.deadline.split('/');
-                  dl = new Date(Number(parts[2]), Number(parts[1]) - 1, Number(parts[0])).getTime();
-                } else {
-                  dl = new Date(d.deadline).getTime();
-                }
-                if (dl && !isNaN(dl) && dl < now) return null;
-              } catch {}
-            }
-
-            const millis = d.createdAt?.toMillis ? d.createdAt.toMillis() : (d.createdAt ? new Date(d.createdAt).getTime() : now);
-            const salaryStr = d.salaryMin && d.salaryMax
-              ? `₹${Number(d.salaryMin).toLocaleString('en-IN')} - ₹${Number(d.salaryMax).toLocaleString('en-IN')}/mo`
-              : d.salary || 'Salary Negotiable';
-
-            return {
-              id: doc.id,
-              slug: d.slug || '',
-              title: d.title || '',
-              company: d.companyName || d.company || 'Company',
-              companyId: d.companyId || '',
-              location: d.district ? `${d.district}, Theni` : d.location || 'Theni',
-              salary: salaryStr,
-              salaryMin: d.salaryMin || 0,
-              salaryMax: d.salaryMax || 0,
-              type: TYPE_MAP[d.jobType] || d.type || 'Full Time',
-              posted: formatTime(d.createdAt),
-              postedAt: millis,
-              // companyLogoUrl is the field src/app/employer/post-job/page.tsx actually writes;
-              // logoUrl/companyLogo/logo are kept as fallbacks for a differently-shaped job doc.
-              logo: d.companyLogoUrl || d.logoUrl || d.companyLogo || d.logo || d.companyName?.[0]?.toUpperCase() || 'C',
-              isUrgent: isJobUrgent(d),
-              urgentUntil: d.urgentUntil,
-              isPremium: d.isPremium || false,
-              isFeatured: d.isFeatured || false,
-              isVerified: d.isVerified || false,
-              category: d.category || '',
-              skills: d.skills || [],
-              openings: d.openings ? Number(d.openings) : 1,
-              experience: d.experience || '',
-              education: d.education || '',
-              description: d.description || '',
-              benefits: d.benefits || [],
-              requirements: d.requirements || [],
-              whatsapp: d.whatsapp || d.phone || ''
-            } as Job;
-          })
-          .filter(Boolean) as Job[];
-
-        // Sort latest first
-        data.sort((a, b) => (b.postedAt || 0) - (a.postedAt || 0));
-        setJobs(data);
-        if (data.length > 0) setSelectedJob(data[0]);
-      } catch (err) {
-        console.error(err);
-      } finally {
-        clearTimeout(timeout);
-        if (!cancelled) setLoading(false);
-      }
-    }
-    load();
-
-    return () => { cancelled = true; clearTimeout(timeout); };
   }, []);
 
   // Saved Jobs tracking
@@ -580,7 +459,7 @@ export default function JobsBrowseContent({ embedded = false }: JobsBrowseConten
       if (filters.category?.length && !filters.category.includes(job.category)) return false;
 
       // 6. District / Location
-      if (filters.district?.length && !filters.district.some((d: string) => job.location.includes(d))) return false;
+      if (filters.district?.length && !filters.district.some((d: string) => job.location.includes(d) || job.district === d)) return false;
 
       // 7. Work Mode
       if (filters.workType?.length) {
@@ -611,6 +490,7 @@ export default function JobsBrowseContent({ embedded = false }: JobsBrowseConten
       return a.isPremium === b.isPremium ? 0 : a.isPremium ? -1 : 1;
     });
   }, [filtered, sortBy]);
+  const selectedJob = visibleJobs.find(job => job.id === selectedId) || visibleJobs[0];
 
   const sideStickyClass = embedded ? 'sticky top-[70px]' : 'sticky top-36';
 
@@ -640,12 +520,7 @@ export default function JobsBrowseContent({ embedded = false }: JobsBrowseConten
               Browse Jobs in Theni &amp; Tamil Nadu
             </h1>
             <p className="text-xs text-slate-600 mt-0.5">
-              {loading ? 'Searching...' : `${visibleJobs.length.toLocaleString()} verified career opportunities found`}
-              {capped && !loading && (
-                <span className="ml-1 font-normal text-slate-600">
-                  {' '}· showing the first {PUBLIC_LIST_LIMIT.toLocaleString()}, narrow your search to see more
-                </span>
-              )}
+              {visibleJobs.length.toLocaleString('en-IN')} openings from verified employers
             </p>
           </div>
 
@@ -684,12 +559,7 @@ export default function JobsBrowseContent({ embedded = false }: JobsBrowseConten
 
           {/* Jobs List (2 cols) */}
           <div className="lg:col-span-2 space-y-4">
-            {loading ? (
-              <div className="py-20 text-center space-y-3">
-                <Loader2 size={36} className="text-blue-600 animate-spin mx-auto" />
-                <p className="text-xs font-semibold text-gray-500">Loading verified jobs in Theni...</p>
-              </div>
-            ) : visibleJobs.length === 0 ? (
+            {visibleJobs.length === 0 ? (
               <div className="bg-white rounded-3xl border border-gray-200 p-12 text-center space-y-4 shadow-sm">
                 <Briefcase size={36} className="text-gray-300 mx-auto" />
                 <h3 className="text-base font-bold text-gray-900">No matching jobs found</h3>
@@ -713,7 +583,7 @@ export default function JobsBrowseContent({ embedded = false }: JobsBrowseConten
                     key={job.id}
                     job={job}
                     selected={selectedJob?.id === job.id}
-                    onSelect={() => setSelectedJob(job)}
+                    onSelect={() => setSelectedId(job.id)}
                     onSave={() => handleSave(job.id)}
                     saved={savedJobs.includes(job.id)}
                   />

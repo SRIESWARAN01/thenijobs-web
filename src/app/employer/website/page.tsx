@@ -19,6 +19,7 @@ import { where, doc, updateDoc } from 'firebase/firestore';
 import { db } from '@/lib/firebase/config';
 import { INDUSTRY_THEMES, type IndustryTemplateKey } from '@/components/company/CompanyLandingWebsite';
 import { Button, PageHeader, PageShell } from '@/components/dashboard';
+import { allowsIndexing, isDirectoryCompany, isLandingPublished, isListingSlug } from '@/lib/seo/publicListings';
 
 export default function EmployerWebsitePage() {
   const { user } = useAuth();
@@ -40,10 +41,9 @@ export default function EmployerWebsitePage() {
 
   const planSlug = (company?.subscriptionPlan || 'free').toLowerCase();
   const companySlug = company?.slug || '';
-  const standardProfileUrl = companySlug ? `https://www.thenijobs.com/company/${companySlug}` : '';
-  const landingWebsiteUrl = companySlug ? `https://www.thenijobs.com/${companySlug}` : '';
-
-  const isVerified = company?.verificationStatus === 'verified' || company?.isVerified === true;
+  const isVerified = isDirectoryCompany(company);
+  const standardProfileUrl = isVerified && isListingSlug(companySlug) ? `https://www.thenijobs.com/company/${companySlug}` : '';
+  const landingWebsiteUrl = company && isLandingPublished(company, companySlug) ? `https://www.thenijobs.com/${companySlug}` : '';
   const currentTemplate = company?.templateId || 'local-business';
 
   const handleCopy = (text: string, type: 'standard' | 'landing') => {
@@ -145,8 +145,8 @@ export default function EmployerWebsitePage() {
   return (
     <PageShell className="max-w-6xl pb-16">
       <PageHeader
-        title="Two-layer company website manager"
-        description="Your business is published across two distinct experiences: a high-speed directory profile and a standalone landing website."
+        title="Company website manager"
+        description="Review your directory profile and landing website before sharing them."
         breadcrumbs={[{ label: 'Employer', href: '/employer/dashboard' }, { label: 'Website' }]}
         actions={
           <Button
@@ -159,13 +159,15 @@ export default function EmployerWebsitePage() {
       />
 
       {/* ── Verification Notice ── */}
-      {!isVerified && (
+      {company && (!isVerified || !allowsIndexing(company) || !landingWebsiteUrl) && (
         <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex items-start gap-3">
           <AlertTriangle size={18} className="text-amber-600 shrink-0 mt-0.5" />
           <div className="text-xs">
-            <p className="font-bold text-amber-900">Verification Pending</p>
+            <p className="font-bold text-amber-900">Publication status</p>
             <p className="text-amber-700 mt-0.5">
-              Only verified companies with verified phone numbers receive full Google indexing and public trust badges. You can still preview your live landing website below.
+              {!isVerified ? 'Your company must be verified and active before its public pages can be listed.' :
+                !allowsIndexing(company) ? 'Search indexing is disabled for this company.' :
+                  'Your directory profile is available. Your landing website is currently unavailable.'}
             </p>
           </div>
         </div>
@@ -196,11 +198,12 @@ export default function EmployerWebsitePage() {
           </p>
 
           <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
-            <span className="text-xs font-mono text-slate-700 truncate">{standardProfileUrl || 'Generating URL...'}</span>
+            <span className="text-xs font-mono text-slate-700 truncate">{standardProfileUrl || 'Not published'}</span>
             <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
                 onClick={() => handleCopy(standardProfileUrl, 'standard')}
+                disabled={!standardProfileUrl}
                 className="p-1.5 rounded-lg hover:bg-slate-200 text-slate-500 transition-colors"
                 title="Copy Link"
               >
@@ -217,6 +220,7 @@ export default function EmployerWebsitePage() {
                   <ExternalLink size={14} />
                 </a>
               )}
+              {company && !standardProfileUrl && <Link href="/employer/website/preview?view=profile" className="text-xs font-semibold text-blue-700">Preview profile</Link>}
             </div>
           </div>
         </div>
@@ -244,11 +248,12 @@ export default function EmployerWebsitePage() {
           </p>
 
           <div className="p-3 rounded-2xl bg-indigo-50/60 border border-indigo-200 flex items-center justify-between gap-2">
-            <span className="text-xs font-mono font-bold text-indigo-900 truncate">{landingWebsiteUrl || 'Generating URL...'}</span>
+            <span className="text-xs font-mono font-bold text-indigo-900 truncate">{landingWebsiteUrl || 'Not published'}</span>
             <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
                 onClick={() => handleCopy(landingWebsiteUrl, 'landing')}
+                disabled={!landingWebsiteUrl}
                 className="p-1.5 rounded-lg hover:bg-indigo-100 text-indigo-700 transition-colors"
                 title="Copy Link"
               >
@@ -265,6 +270,7 @@ export default function EmployerWebsitePage() {
                   <ExternalLink size={14} />
                 </a>
               )}
+              {company && !landingWebsiteUrl && <Link href="/employer/website/preview" className="text-xs font-semibold text-blue-700">Preview website</Link>}
             </div>
           </div>
         </div>

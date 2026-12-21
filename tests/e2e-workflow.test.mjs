@@ -70,7 +70,7 @@ describe('THENIJOBS End-to-End Workflow & System Integration Tests', () => {
       const isValidIndianPhone = (phone) => /^\+91[6-9]\d{9}$/.test(phone);
 
       assert.ok(isValidIndianPhone('+919360519460'));
-      assert.ok(isValidIndianPhone('+917094826886'));
+      assert.ok(isValidIndianPhone('+917094826586'));
       assert.ok(!isValidIndianPhone('9360519460'), 'Must include +91 country prefix');
       assert.ok(!isValidIndianPhone('+19360519460'), 'Must be an Indian country code');
       assert.ok(!isValidIndianPhone('+915360519460'), 'Indian mobiles start with 6-9');

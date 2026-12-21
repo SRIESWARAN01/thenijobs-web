@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import VerifiedBadge from '@/components/ui/VerifiedBadge';
 import { LinkedinIcon } from '@/components/ui/BrandIcons';
+import { createDocument } from '@/lib/firebase/firestoreService';
 
 // ─── 10 INDUSTRY TEMPLATE IDENTIFIERS ───────────────────────────────────────
 export type IndustryTemplateKey =
@@ -331,18 +332,27 @@ export default function CompanyLandingWebsite({
 
   const faqs = (company.faqs && company.faqs.length > 0) ? company.faqs : defaultFaqs;
 
-  const handleLeadSubmit = (e: React.FormEvent) => {
+  const handleLeadSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!leadForm.name || !leadForm.phone) return;
+    if (formStatus === 'submitting') return;
+    const name = leadForm.name.trim();
+    const phone = leadForm.phone.trim();
+    if (!name || !phone || !company.id || isDraftPreview) {
+      setFormStatus('error');
+      return;
+    }
     setFormStatus('submitting');
-
-    setTimeout(() => {
+    try {
+      await createDocument('leads', {
+        companyId: company.id, company: company.name, name, contactName: name, customerName: name,
+        phone, customerPhone: phone, type: 'business', source: 'company_website', status: 'new',
+        message: leadForm.message.trim() || 'Please contact me about your business.',
+        service: leadForm.service.trim(), district: company.district || '',
+      });
       setFormStatus('success');
-      if (cleanWa) {
-        const msg = `👋 *NEW ENQUIRY via THENIJOBS OFFICIAL WEBSITE*\n\n*Company:* ${company.name}\n*Name:* ${leadForm.name}\n*Phone:* ${leadForm.phone}\n*Interest:* ${leadForm.service || 'General Enquiry'}\n*Message:* ${leadForm.message || 'I would like to know more.'}`;
-        window.open(`https://wa.me/${cleanWa}?text=${encodeURIComponent(msg)}`, '_blank');
-      }
-    }, 600);
+    } catch {
+      setFormStatus('error');
+    }
   };
 
   const handleShare = () => {
@@ -366,7 +376,7 @@ export default function CompanyLandingWebsite({
       {isDraftPreview && (
         <div className="bg-amber-500 text-slate-950 text-xs font-bold py-2 px-4 text-center sticky top-0 z-50 shadow-sm flex items-center justify-center gap-2">
           <AlertCircle size={14} />
-          <span>Draft Mode — This website is under moderation review by THENIJOBS admin.</span>
+          <span>Website preview</span>
         </div>
       )}
 
@@ -465,18 +475,18 @@ export default function CompanyLandingWebsite({
               </div>
 
               <h1 className="text-3xl sm:text-5xl lg:text-6xl font-black text-white tracking-tight leading-tight" style={{ fontFamily: "'Poppins', sans-serif" }}>
-                {company.tagline || company.name}
+                {company.name}
               </h1>
 
               <p className="text-sm sm:text-base text-white/90 leading-relaxed max-w-2xl">
-                {company.description || theme.heroTaglineDefault}
+                {company.tagline || company.description || company.category}
               </p>
 
               {/* Badges / Metrics Strip */}
               <div className="flex flex-wrap items-center gap-3 pt-2">
                 <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 backdrop-blur-md border border-white/15 text-xs text-white">
                   <MapPin size={13} className="text-amber-300" />
-                  <span>{company.district || 'Theni'}, Tamil Nadu</span>
+                  <span>{[company.district, company.state].filter(Boolean).join(', ') || 'India'}</span>
                 </div>
                 {company.employeeCount && (
                   <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 backdrop-blur-md border border-white/15 text-xs text-white">
@@ -528,7 +538,7 @@ export default function CompanyLandingWebsite({
                 {/* Specific Category Highlight Header */}
                 <div className="flex items-center justify-between border-b border-slate-100 pb-4">
                   <div>
-                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Verified Business</span>
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">{isVerified ? 'Verified Business' : 'Business preview'}</span>
                     <h2 className="text-xl font-bold text-slate-900">{company.name}</h2>
                   </div>
                   <div className="w-12 h-12 rounded-2xl bg-slate-50 border border-slate-200 p-1 flex items-center justify-center shrink-0">
@@ -705,7 +715,7 @@ export default function CompanyLandingWebsite({
               Committed to Exceptional Service in {company.district || 'Theni'}
             </h2>
             <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
-              {company.aboutStory || company.description || `${company.name} is an esteemed organization in ${company.district || 'Theni'}, Tamil Nadu. Dedicated to providing dependable quality, customer satisfaction, and professional excellence, we combine modern industry standards with attentive customer care while creating rewarding local jobs.`}
+                  {company.aboutStory || company.description || company.tagline || `Contact ${company.name} for more information.`}
             </p>
           </div>
 
@@ -715,9 +725,9 @@ export default function CompanyLandingWebsite({
               <div className="w-10 h-10 rounded-2xl flex items-center justify-center text-white" style={{ background: theme.primary }}>
                 <ShieldCheck size={20} />
               </div>
-              <h3 className="text-base font-bold text-slate-900">Verified Business</h3>
+              <h3 className="text-base font-bold text-slate-900">{isVerified ? 'Verified Business' : 'Business profile'}</h3>
               <p className="text-xs text-slate-500 leading-relaxed">
-                Reviewed and registered on THENIJOBS with confirmed direct contact numbers.
+                {isVerified ? 'Reviewed and registered on THENIJOBS.' : 'Awaiting verification on THENIJOBS.'}
               </p>
             </div>
 
@@ -1055,7 +1065,7 @@ export default function CompanyLandingWebsite({
                 {theme.jobCtaText}
               </h2>
               <p className="text-xs sm:text-sm text-slate-500 mt-1">
-                Apply directly with your THENIJOBS profile and resume for fast-track interview scheduling.
+                View job details and apply with your THENIJOBS profile.
               </p>
             </div>
 
@@ -1079,10 +1089,13 @@ export default function CompanyLandingWebsite({
                       <span className="px-2.5 py-1 rounded-lg text-[10px] font-extrabold bg-blue-50 text-blue-700 border border-blue-100">
                         {job.type || 'Full Time'}
                       </span>
-                      <span className="text-[11px] text-slate-400">{job.posted || 'Recent'}</span>
+                      <span className="text-[11px] text-slate-600">{job.posted}</span>
                     </div>
 
-                    <h3 className="text-base font-bold text-slate-900 line-clamp-2">{job.title}</h3>
+                    <h3 className="text-base font-bold text-slate-900 line-clamp-2">
+                      <Link href={`/jobs/${job.slug || job.id}`} className="hover:underline">{job.title}</Link>
+                    </h3>
+                    {job.location && <p className="text-sm text-slate-600">{job.location}</p>}
 
                     <div className="flex items-center gap-3 text-xs text-slate-600">
                       <span className="font-semibold text-emerald-700">{job.salary}</span>
@@ -1234,7 +1247,7 @@ export default function CompanyLandingWebsite({
                   Send an Enquiry to {company.name}
                 </h2>
                 <p className="text-xs sm:text-sm text-slate-500 mt-1">
-                  Fill out the form below. Your request is delivered directly to the business owner via WhatsApp/Phone.
+                  Your enquiry and contact details will be shared with {company.name} through THENIJOBS.
                 </p>
               </div>
 
@@ -1243,8 +1256,14 @@ export default function CompanyLandingWebsite({
                   <CheckCircle2 size={36} className="mx-auto text-emerald-600" />
                   <h3 className="text-base font-bold text-emerald-900">Enquiry Sent Successfully!</h3>
                   <p className="text-xs text-emerald-700">
-                    Thank you for reaching out. {company.name} will respond to you promptly.
+                    Your enquiry is now in the business inbox for {company.name}.
                   </p>
+                  {cleanWa && (
+                    <a href={`https://wa.me/${cleanWa}?text=${encodeURIComponent(leadForm.message || `Hello, I sent an enquiry to ${company.name} on THENIJOBS.`)}`}
+                      target="_blank" rel="noopener noreferrer" className="block text-sm font-bold text-emerald-800 underline">
+                      Continue on WhatsApp
+                    </a>
+                  )}
                   <button
                     type="button"
                     onClick={() => { setFormStatus('idle'); setLeadForm({ name: '', phone: '', message: '', service: '' }); }}
@@ -1259,6 +1278,7 @@ export default function CompanyLandingWebsite({
                     <label htmlFor="company-companylandingwebsite-your-full-name" className="text-xs font-bold text-slate-700 block mb-1">Your Full Name *</label>
                     <input id="company-companylandingwebsite-your-full-name"
                       type="text"
+                      maxLength={120}
                       required
                       placeholder="e.g. Saravanan K"
                       value={leadForm.name}
@@ -1271,6 +1291,7 @@ export default function CompanyLandingWebsite({
                     <label htmlFor="company-companylandingwebsite-mobile-number-whatsapp" className="text-xs font-bold text-slate-700 block mb-1">Mobile Number (WhatsApp) *</label>
                     <input id="company-companylandingwebsite-mobile-number-whatsapp"
                       type="tel"
+                      maxLength={24}
                       required
                       placeholder="e.g. 9876543210"
                       value={leadForm.phone}
@@ -1283,6 +1304,7 @@ export default function CompanyLandingWebsite({
                     <label htmlFor="company-companylandingwebsite-product-service-interest" className="text-xs font-bold text-slate-700 block mb-1">Product / Service Interest</label>
                     <input id="company-companylandingwebsite-product-service-interest"
                       type="text"
+                      maxLength={200}
                       placeholder="e.g. Order, Consultation, Service Booking, Careers"
                       value={leadForm.service}
                       onChange={e => setLeadForm({ ...leadForm, service: e.target.value })}
@@ -1294,6 +1316,7 @@ export default function CompanyLandingWebsite({
                     <label htmlFor="company-companylandingwebsite-message" className="text-xs font-bold text-slate-700 block mb-1">Message</label>
                     <textarea id="company-companylandingwebsite-message"
                       rows={3}
+                      maxLength={2000}
                       placeholder="Describe your requirements..."
                       value={leadForm.message}
                       onChange={e => setLeadForm({ ...leadForm, message: e.target.value })}
@@ -1301,6 +1324,9 @@ export default function CompanyLandingWebsite({
                     />
                   </div>
 
+                  {formStatus === 'error' && (
+                    <p role="alert" className="text-sm text-red-700">Could not send your enquiry. Check your contact details and try again.</p>
+                  )}
                   <button
                     type="submit"
                     disabled={formStatus === 'submitting'}
@@ -1388,7 +1414,7 @@ export default function CompanyLandingWebsite({
           <div className="flex items-center gap-3">
             <span className="font-bold text-white text-sm">{company.name}</span>
             <span>•</span>
-            <span>Verified Official Website</span>
+            <span>{isVerified ? 'Verified business website' : 'Website preview'}</span>
           </div>
 
           <div className="flex items-center gap-4">

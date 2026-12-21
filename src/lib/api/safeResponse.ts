@@ -41,7 +41,7 @@ export async function safeReadRequestBody<T = Record<string, any>>(
     if (typeof req.text === 'function') {
       const rawText = await req.text();
       if (!rawText || !rawText.trim()) return defaultFallback;
-      return JSON.parse(rawText) as T;
+      return (JSON.parse(rawText) ?? defaultFallback) as T;
     }
     if (typeof req.json === 'function') {
       const data = await req.json();

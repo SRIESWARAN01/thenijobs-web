@@ -12,8 +12,6 @@ import {
   Bookmark, Heart, CheckSquare, Layers, FileCode, Sliders,
   ShieldCheck, Smartphone, AlertCircle, QrCode, FileCheck
 } from 'lucide-react';
-import { db } from '@/lib/firebase/config';
-import { doc, getDoc, collection, query, where, getDocs, limit } from 'firebase/firestore';
 import SeekerIDCard from '@/components/id-card/SeekerIDCard';
 import TemplateRenderer from '@/components/portfolio/TemplateRenderer';
 import { buildSeekerPortfolioSite } from '@/lib/portfolio/seekerPortfolioAdapter';
@@ -21,7 +19,6 @@ import type { PortfolioSite } from '@/lib/types/portfolio';
 import VerifiedBadge from '@/components/ui/VerifiedBadge';
 import { getSeekerGrowthSlogan } from '@/lib/branding/slogans';
 import { safeExternalUrl } from '@/lib/safeUrl';
-import { generateBreadcrumbSchema } from '@/lib/seo/jobSchema';
 
 interface SeekerData {
   name: string;
@@ -123,20 +120,23 @@ export default function SeekerPortfolioClient({ seekerId: seekerIdProp, initialD
       setLoading(false);
       return;
     }
+    const controller = new AbortController();
     async function fetchData() {
       if (!seekerId) return;
       try {
         setLoading(true);
-        const profileRef = doc(db, 'seekerProfiles', seekerId);
-        const profileSnap = await getDoc(profileRef);
-
-        if (!profileSnap.exists()) {
+        setNotFound(false);
+        const response = await fetch(`/api/profile/public/${encodeURIComponent(seekerId)}`, {
+          cache: 'no-store', signal: controller.signal,
+        });
+        if (!response.ok) {
           setNotFound(true);
           setLoading(false);
           return;
         }
 
-        const profileData = profileSnap.data() as SeekerData;
+        const profileData = await response.json() as SeekerData;
+        if (controller.signal.aborted) return;
 
         // Privacy gate — only the seeker's own opt-in makes this page public. A visitor
         // (no initialData, i.e. not the owner's own live-preview) sees the same "not
@@ -153,25 +153,7 @@ export default function SeekerPortfolioClient({ seekerId: seekerIdProp, initialD
         // from the seeker profile (written by the seeker on their profile page).
         setUserName((profileData as any).name || (profileData as any).displayName || '');
 
-        // Fetch custom site from portfolioSites if configured
-        let siteFound: PortfolioSite | null = null;
-        try {
-          const directSiteSnap = await getDoc(doc(db, 'portfolioSites', `site-${seekerId}`));
-          if (directSiteSnap.exists()) {
-            siteFound = { id: directSiteSnap.id, ...directSiteSnap.data() } as PortfolioSite;
-          } else {
-            const qSite = query(collection(db, 'portfolioSites'), where('ownerId', '==', seekerId), limit(1));
-            const qSnap = await getDocs(qSite);
-            if (!qSnap.empty) {
-              siteFound = { id: qSnap.docs[0].id, ...qSnap.docs[0].data() } as PortfolioSite;
-            }
-          }
-        } catch { /* ignore fallback */ }
-
-        if (siteFound) {
-          setPortfolioSite(siteFound);
-        } else {
-          const synthesized = buildSeekerPortfolioSite({
+        const synthesized = buildSeekerPortfolioSite({
             userId: seekerId,
             name: profileData.name || (profileData as any).displayName || '',
             headline: profileData.currentRole,
@@ -195,175 +177,18 @@ export default function SeekerPortfolioClient({ seekerId: seekerIdProp, initialD
             achievements: profileData.achievements,
             portfolioLinks: (profileData.workSamples || []).map(w => w.url),
             privacySettings: profileData.privacySettings,
-          });
-          setPortfolioSite(synthesized);
-        }
+        });
+        setPortfolioSite(synthesized);
       } catch (err) {
-        console.error('Error loading seeker portfolio:', err);
-        setNotFound(true);
+        if (!controller.signal.aborted) setNotFound(true);
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     }
 
-    fetchData();
+    void fetchData();
+    return () => controller.abort();
   }, [seekerId, initialData]);
-
-  // Google Search Indexing Matrix: Premium/Enterprise = INDEX; Free/Basic/Standard = NOINDEX
-  //
-  // SEO-GAP-1: this always called document.createElement('meta') + appendChild, so it never
-  // found the root layout's own server-rendered `<meta name="robots" content="index, follow">`
-  // (src/app/layout.tsx's default `robots` metadata) -- it just appended a SECOND, conflicting
-  // tag after it. A page could end up with two robots meta tags disagreeing with each other,
-  // which crawlers explicitly document as undefined/unreliable behavior. Fixed to find and
-  // update the existing tag in place, and to restore whatever value it found on cleanup
-  // instead of deleting the tag outright.
-  useEffect(() => {
-    const plan = ((seeker as any)?.subscriptionPlan || 'free').toLowerCase();
-    const allowSEO = ['premium', 'enterprise'].includes(plan);
-    const content = allowSEO ? 'index, follow' : 'noindex, nofollow';
-
-    const existing = [...document.querySelectorAll('meta[name="robots"]')] as HTMLMetaElement[];
-    let meta = existing[0] || null;
-    if (!meta) {
-      meta = document.createElement('meta');
-      meta.setAttribute('name', 'robots');
-      document.head.appendChild(meta);
-    }
-    const previousContent = meta.getAttribute('content');
-    meta.setAttribute('content', content);
-    // Next's own metadata layer can re-insert its static default robots tag independently of
-    // this effect's timing (observed live: a second tag reappearing after this one already ran)
-    // -- two disagreeing robots tags is worse than one, so any extra tag past the first is
-    // dropped rather than left to coexist.
-    existing.slice(1).forEach((tag) => tag.remove());
-
-    return () => {
-      if (meta && previousContent !== null) meta.setAttribute('content', previousContent);
-    };
-  }, [seeker]);
-
-  // SEO-GAP-1: this used to be title-only -- no meta description, no canonical, no Open
-  // Graph/Twitter cards (so sharing a seeker's portfolio link on WhatsApp showed a blank
-  // preview), and no structured data. Mirrors the setMeta/setLink helper pattern already
-  // established for CompanyProfilePageClient.tsx and MarketplaceItemPageClient.tsx. Emitted
-  // regardless of the robots index/noindex gate above -- canonical/JSON-LD are simply unused
-  // by crawlers on a noindex page (not a policy issue), and OG/Twitter tags still matter for
-  // a shared link's social preview even when the page isn't search-indexed.
-  useEffect(() => {
-    if (!seeker || !seekerId) return;
-
-    const name = seeker.name || userName || 'Job Seeker';
-    const role = seeker.currentRole || '';
-    const district = seeker.district || '';
-    const title = `${name} — Candidate Digital Portfolio | THENIJOBS`;
-    document.title = title;
-
-    const skillNames = (seeker.skills || [])
-      .map((s) => (typeof s === 'string' ? s : s?.name))
-      .filter(Boolean)
-      .slice(0, 5);
-    const description = (
-      seeker.careerObjective || seeker.aboutMe ||
-      `${name}${role ? `, ${role}` : ''}${district ? ` in ${district}, Tamil Nadu` : ''}.${skillNames.length ? ` Skills: ${skillNames.join(', ')}.` : ''} View this candidate's digital portfolio on THENIJOBS.`
-    ).slice(0, 160);
-    const canonicalUrl = `https://www.thenijobs.com/portfolio/seeker/${seekerId}`;
-    const photoUrl = seeker.photoUrl || seeker.profilePhotoUrl || '';
-
-    const setMeta = (metaName: string, content: string, property?: boolean) => {
-      if (!content) return;
-      const attr = property ? 'property' : 'name';
-      let tag = document.querySelector(`meta[${attr}="${metaName}"]`) as HTMLMetaElement | null;
-      if (!tag) {
-        tag = document.createElement('meta');
-        tag.setAttribute(attr, metaName);
-        document.head.appendChild(tag);
-      }
-      tag.setAttribute('content', content);
-    };
-
-    const setLink = (rel: string, href: string) => {
-      if (!href) return;
-      let link = document.querySelector(`link[rel="${rel}"]`) as HTMLLinkElement | null;
-      if (!link) {
-        link = document.createElement('link');
-        link.setAttribute('rel', rel);
-        document.head.appendChild(link);
-      }
-      link.setAttribute('href', href);
-    };
-
-    setMeta('description', description);
-    setLink('canonical', canonicalUrl);
-
-    setMeta('og:title', title, true);
-    setMeta('og:description', description, true);
-    setMeta('og:type', 'profile', true);
-    setMeta('og:url', canonicalUrl, true);
-    setMeta('og:site_name', 'THENIJOBS', true);
-    if (photoUrl) setMeta('og:image', photoUrl, true);
-
-    setMeta('twitter:card', photoUrl ? 'summary_large_image' : 'summary');
-    setMeta('twitter:title', title);
-    setMeta('twitter:description', description);
-    if (photoUrl) setMeta('twitter:image', photoUrl);
-
-    const jsonLd: Record<string, any> = {
-      '@context': 'https://schema.org',
-      '@type': 'Person',
-      name,
-      description: description || undefined,
-      image: photoUrl || undefined,
-      jobTitle: role || undefined,
-      address: district ? {
-        '@type': 'PostalAddress',
-        addressLocality: district,
-        addressRegion: 'Tamil Nadu',
-        addressCountry: 'IN',
-      } : undefined,
-      knowsAbout: skillNames.length ? skillNames : undefined,
-      url: canonicalUrl,
-    };
-    const cleanJsonLd = JSON.parse(JSON.stringify(jsonLd));
-
-    let scriptTag = document.getElementById('seeker-portfolio-jsonld') as HTMLScriptElement | null;
-    if (!scriptTag) {
-      scriptTag = document.createElement('script');
-      scriptTag.id = 'seeker-portfolio-jsonld';
-      scriptTag.type = 'application/ld+json';
-      document.head.appendChild(scriptTag);
-    }
-    scriptTag.textContent = JSON.stringify(cleanJsonLd);
-
-    // SEEKERSITE-1: generateBreadcrumbSchema (src/lib/seo/jobSchema.ts) already exists and is
-    // used across every jobs-in-<location> page and the job-detail page, but SEO-GAP-1's own
-    // audit found it unused here and on company profiles -- a real, cheap, in-scope SEO gap to
-    // close (breadcrumbs are one of the objective's own named SEO elements).
-    // Just Home > {Name} -- there is no real /portfolio index page to link a middle
-    // "Portfolios" level to (only the dynamic [username]/seeker/[id] routes exist), and a
-    // breadcrumb pointing at a URL that doesn't resolve to a real page would be exactly the
-    // kind of fabricated navigation this repo's own non-fabrication discipline (TRUST-1) warns
-    // against.
-    const breadcrumbJsonLd = generateBreadcrumbSchema([
-      { name: 'Home', url: 'https://www.thenijobs.com/' },
-      { name, url: canonicalUrl },
-    ]);
-
-    let breadcrumbScriptTag = document.getElementById('seeker-portfolio-breadcrumb-jsonld') as HTMLScriptElement | null;
-    if (!breadcrumbScriptTag) {
-      breadcrumbScriptTag = document.createElement('script');
-      breadcrumbScriptTag.id = 'seeker-portfolio-breadcrumb-jsonld';
-      breadcrumbScriptTag.type = 'application/ld+json';
-      document.head.appendChild(breadcrumbScriptTag);
-    }
-    breadcrumbScriptTag.textContent = JSON.stringify(breadcrumbJsonLd);
-
-    return () => {
-      document.getElementById('seeker-portfolio-jsonld')?.remove();
-      document.getElementById('seeker-portfolio-breadcrumb-jsonld')?.remove();
-      document.querySelector('link[rel="canonical"]')?.remove();
-    };
-  }, [seeker, userName, seekerId]);
 
   if (loading) {
     return (

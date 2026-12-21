@@ -178,18 +178,14 @@ describe('THENIJOBS Admin Panel Job Posting & Approval Workflow Suite', () => {
     const createApiPath = path.join(rootDir, 'src/app/api/admin/jobs/create/route.ts');
     const apiContent = fs.readFileSync(createApiPath, 'utf8');
 
-    assert.ok(
-      apiContent.includes('getAdminAuth') && apiContent.includes('verifyIdToken'),
-      'API must verify admin ID token via Firebase Admin'
-    );
-    assert.ok(
-      apiContent.includes("role !== 'admin' && role !== 'super_admin'"),
-      'API must assert admin or super_admin role'
-    );
-    assert.ok(
-      apiContent.includes('status: 401') && apiContent.includes('status: 403'),
-      'API must return 401 or 403 for unauthorized requests'
-    );
+    const adminAuth = fs.readFileSync(path.join(rootDir, 'src/lib/api/adminAuth.ts'), 'utf8');
+    const session = fs.readFileSync(path.join(rootDir, 'src/lib/api/session.ts'), 'utf8');
+    assert.match(apiContent, /verifyAdminAuth\(req\)/);
+    assert.match(adminAuth, /verifySession\(req\)/);
+    assert.match(adminAuth, /\['admin', 'super_admin'\]/);
+    assert.match(adminAuth, /status: 403/);
+    assert.match(session, /verifyIdToken\(bearer, true\)/);
+    assert.match(session, /status: 401/);
   });
 
   // ── 7. DATA INTEGRITY & DUAL FIELD METADATA PERSISTENCE ────────────────────
@@ -283,7 +279,12 @@ describe('THENIJOBS Admin Panel Job Posting & Approval Workflow Suite', () => {
   it('10. firestoreService approveJob and rejectJob maintain dual field status, audit timestamps, and notification triggers', () => {
     const servicePath = path.join(rootDir, 'src/lib/firebase/firestoreService.ts');
     assert.ok(fs.existsSync(servicePath), 'firestoreService.ts must exist');
-    const serviceContent = fs.readFileSync(servicePath, 'utf8');
+    const client = fs.readFileSync(servicePath, 'utf8');
+    assert.match(client, /safeApiFetch<[^>]+>\('\/api\/admin\/jobs\/moderate'/);
+    const serviceContent = fs.readFileSync(path.join(rootDir, 'src/app/api/admin/jobs/moderate/route.ts'), 'utf8');
+    assert.match(serviceContent, /verifyAdminAuth\(request\)/);
+    assert.match(serviceContent, /adminId = admin\.uid/);
+    assert.match(serviceContent, /db\.runTransaction/);
 
     // approveJob checks
     assert.ok(
@@ -291,8 +292,8 @@ describe('THENIJOBS Admin Panel Job Posting & Approval Workflow Suite', () => {
       'approveJob must record approved_by and approval_status: approved'
     );
     assert.ok(
-      serviceContent.includes('published_at: serverTimestamp()'),
-      'approveJob must record published_at timestamp'
+      serviceContent.includes('published_at: published') && serviceContent.includes('published = alreadyPublished ||'),
+      'approveJob must record the original publication timestamp across renewals'
     );
 
     // rejectJob checks
@@ -312,24 +313,17 @@ describe('THENIJOBS Admin Panel Job Posting & Approval Workflow Suite', () => {
 
   // ── 11. PUBLIC DIRECTORY & SSR INTEGRITY ───────────────────────────────────
   it('11. Public jobs browse and company directory strictly filter out unapproved, draft, and rejected entries', () => {
-    const jobsBrowsePath = path.join(rootDir, 'src/components/jobs/JobsBrowseContent.tsx');
-    assert.ok(fs.existsSync(jobsBrowsePath), 'JobsBrowseContent.tsx must exist');
-    const browseContent = fs.readFileSync(jobsBrowsePath, 'utf8');
-
-    // Public jobs browse must filter for active jobs
-    assert.ok(
-      browseContent.includes("'isActive', '==', true"),
-      'Public jobs browse must query isActive == true'
-    );
-
-    // Public businesses browse must filter for verified companies
-    const bizBrowsePath = path.join(rootDir, 'src/components/businesses/BusinessesBrowseContent.tsx');
-    if (fs.existsSync(bizBrowsePath)) {
-      const bizContent = fs.readFileSync(bizBrowsePath, 'utf8');
-      assert.ok(
-        bizContent.includes('verificationStatus') && bizContent.includes('verified'),
-        'Public business directory must strictly require verified status'
-      );
+    const read = file => fs.readFileSync(path.join(rootDir, 'src', file), 'utf8');
+    assert.match(read('app/jobs/page.tsx'), /await getJobsForBrowse\(\)/);
+    assert.match(read('app/businesses/page.tsx'), /await getCompaniesForBrowse\(\)/);
+    const source = read('lib/firebase/firestoreServer.ts');
+    assert.match(source, /companyListings\(rows\)/);
+    assert.match(read('lib/seo/publicData.ts'), /filter\(isDirectoryCompany\)/);
+    assert.match(source, /filter\(job => job\.isActive\)/);
+    assert.match(read('lib/seo/publicData.ts'), /isActive: !isJobExpired\(raw\)\.isExpired/);
+    assert.match(read('lib/seo/publicListings.ts'), /verificationStatus === 'verified'/);
+    for (const file of ['components/jobs/JobsBrowseContent.tsx', 'components/businesses/BusinessesBrowseContent.tsx']) {
+      assert.doesNotMatch(read(file), /collection\(db, '(companies|jobs)'\)/);
     }
   });
 

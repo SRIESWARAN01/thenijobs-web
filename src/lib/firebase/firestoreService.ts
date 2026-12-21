@@ -15,14 +15,14 @@ import {
   limit,
   getCountFromServer,
   serverTimestamp,
-  runTransaction,
   Timestamp,
   type DocumentData,
   type QueryConstraint,
 } from 'firebase/firestore';
-import { db } from './config';
+import { auth, db } from './config';
 import { generateJobSlug } from '@/lib/seo/jobSlug';
-import { slugifyCompany } from '@/lib/companySlug';
+import { safeApiFetch } from '@/lib/api/safeResponse';
+import { sessionHeaders } from '@/lib/api/sessionHeaders';
 
 // ============================================================
 // HELPERS
@@ -329,159 +329,30 @@ export async function getApplications(filters?: {
 export async function applyToJob(data: {
   jobId: string;
   jobTitle?: string;
-  companyId: string;
+  companyId?: string;
   companyName?: string;
-  seekerId: string;
-  seekerName: string;
+  seekerId?: string;
+  seekerName?: string;
   seekerEmail?: string;
   seekerPhone?: string;
   resumeUrl?: string;
   resumeName?: string;
   coverLetter?: string;
+  appliedVia?: 'whatsapp';
+  name?: string;
+  phone?: string;
+  taluk?: string;
+  qualification?: string;
+  experience?: string;
 }) {
-  // 1. Fetch full seeker profile to embed all details
-  let seekerProfile: any = {};
-  try {
-    const profSnap = await getDoc(doc(db, 'seekerProfiles', data.seekerId));
-    if (profSnap.exists()) {
-      seekerProfile = profSnap.data();
-    }
-  } catch (e) {
-    console.error('Error fetching seeker profile for application:', e);
-  }
-
-  // The employer's Firebase Auth uid — NOT the company document id. Both
-  // `conversations.participants` and `notifications.userId` are keyed on the auth uid
-  // (see employer/messages and NotificationContext), so addressing either with
-  // `companyId` makes the chat thread and the alert invisible to the employer who owns
-  // the company. A verified company document is publicly readable, so this resolves for
-  // any company a seeker can actually apply to.
-  let employerUid = '';
-  try {
-    const companySnap = await getDoc(doc(db, 'companies', data.companyId));
-    if (companySnap.exists()) employerUid = (companySnap.data() as any).ownerId || '';
-  } catch (e) {
-    console.error('Error resolving the company owner for application:', e);
-  }
-
-  const phone = data.seekerPhone || seekerProfile.phone || '';
-  const email = data.seekerEmail || seekerProfile.email || '';
-  const district = seekerProfile.district || 'Theni';
-  const skills = seekerProfile.skills || [];
-  const education = seekerProfile.education || [];
-  const experience = seekerProfile.experience || [];
-  const summary = seekerProfile.summary || '';
-  const resumeUrl = data.resumeUrl || seekerProfile.resumeUrl || seekerProfile.resumes?.[0]?.url || '';
-  const idCardUrl = `/portfolio/seeker/${data.seekerId}`; // ID Card / Portfolio URL
-  const portfolioUrl = `/portfolio/seeker/${data.seekerId}`;
-
-  // Check for duplicate application (prevents multiple duplicate application docs)
-  try {
-    const qExisting = query(
-      collection(db, 'applications'),
-      where('jobId', '==', data.jobId),
-      where('seekerId', '==', data.seekerId),
-      limit(1)
-    );
-    const snapExisting = await getDocs(qExisting);
-    if (!snapExisting.empty) {
-      const existingId = snapExisting.docs[0].id;
-      await updateDoc(doc(db, 'applications', existingId), {
-        ...data,
-        seekerPhone: phone,
-        seekerEmail: email,
-        resumeUrl,
-        updatedAt: serverTimestamp(),
-      });
-      return existingId;
-    }
-  } catch (e) {
-    console.warn('Duplicate application check error:', e);
-  }
-
-  // 2. Create Application Document
-  const docRef = await addDoc(collection(db, 'applications'), {
-    ...data,
-    seekerPhone: phone,
-    seekerEmail: email,
-    district,
-    summary,
-    skills,
-    education,
-    experience,
-    resumeUrl,
-    resumeName: data.resumeName || 'Resume.pdf',
-    idCardUrl,
-    portfolioUrl,
-    status: 'applied',
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
+  const { jobId, coverLetter, appliedVia, name, phone, taluk, qualification, experience } = data;
+  const result = await safeApiFetch<{ success: boolean; applicationId: string }>('/api/applications', {
+    method: 'POST',
+    headers: await sessionHeaders(),
+    body: JSON.stringify({ jobId, coverLetter, appliedVia, name, phone, taluk, qualification, experience }),
   });
-
-  const applicationId = docRef.id;
-  const chatId = `conv_${applicationId}`;
-
-  // 3. Automatically Create Instant Application-Specific Chat Thread (Expires in 90 days)
-  const expiresAtDate = new Date();
-  expiresAtDate.setDate(expiresAtDate.getDate() + 90); // 3 months expiry policy
-
-  try {
-    await setDoc(doc(db, 'conversations', chatId), {
-      id: chatId,
-      applicationId,
-      jobId: data.jobId,
-      jobTitle: data.jobTitle || 'Job Application',
-      companyId: data.companyId,
-      companyName: data.companyName || 'Employer',
-      seekerId: data.seekerId,
-      seekerName: data.seekerName,
-      seekerPhone: phone,
-      participants: [data.seekerId, employerUid].filter(Boolean),
-      lastMessage: `Application submitted for ${data.jobTitle || 'Job'}`,
-      lastMessageAt: serverTimestamp(),
-      createdAt: serverTimestamp(),
-      expiresAt: expiresAtDate,
-    }, { merge: true });
-
-    // Initial system message in subcollection
-    await addDoc(collection(db, 'conversations', chatId, 'messages'), {
-      senderId: 'system',
-      text: `Application submitted for ${data.jobTitle || 'Job'}. Employer & Applicant can now chat directly!`,
-      createdAt: serverTimestamp(),
-    });
-
-    // Update application with chatId
-    await updateDoc(doc(db, 'applications', applicationId), { chatId });
-  } catch (chatErr) {
-    console.error('Error creating automatic application chat:', chatErr);
-  }
-
-  // 4. Log activity
-  await logActivity({
-    userId: data.seekerId,
-    userName: data.seekerName,
-    action: 'Applied to job',
-    target: data.jobTitle || data.jobId,
-    targetId: data.jobId,
-  });
-
-  // 5. Create notification for the employer, addressed to their auth uid.
-  if (employerUid) {
-    await createNotification({
-      userId: employerUid,
-      type: 'application_update',
-      title: 'New Job Application Received! 📄',
-      message: `${data.seekerName} applied for "${data.jobTitle || 'your job posting'}". Tap to view applicant details & chat.`,
-      actionUrl: `/employer/candidates`,
-      companyId: data.companyId,
-      applicationId,
-    });
-  } else {
-    // Better a missing alert than one addressed to an id no inbox ever queries.
-    console.error('[applyToJob] Company owner uid unresolved; employer notification not created for company', data.companyId);
-  }
-
-  return applicationId;
+  if (!result.ok || !result.data?.success) throw new Error(result.error || 'Could not submit the application.');
+  return result.data.applicationId;
 }
 
 export async function updateApplicationStatus(
@@ -489,10 +360,12 @@ export async function updateApplicationStatus(
   status: string,
   note?: string,
 ) {
-  await updateDoc(doc(db, 'applications', applicationId), {
-    status,
-    ...(note ? { employerNote: note } : {}),
-    updatedAt: serverTimestamp() });
+  const result = await safeApiFetch<{ success: boolean }>('/api/applications', {
+    method: 'PATCH',
+    headers: await sessionHeaders(),
+    body: JSON.stringify({ applicationId, status, note }),
+  });
+  if (!result.ok || !result.data?.success) throw new Error(result.error || 'Could not update the application.');
 }
 
 // ============================================================
@@ -532,6 +405,7 @@ export async function createLead(data: {
   customerName?: string;
   contactName?: string;
   customerPhone?: string;
+  customerEmail?: string;
   phone?: string;
   service?: string;
   message: string;
@@ -543,6 +417,7 @@ export async function createLead(data: {
 }) {
   const resolvedName = (data.customerName || data.name || data.contactName || 'WhatsApp Visitor').trim();
   const resolvedPhone = (data.customerPhone || data.phone || '').trim();
+  const customerEmail = data.customerEmail?.trim();
 
   return addDoc(collection(db, 'leads'), {
     companyId: data.companyId,
@@ -550,6 +425,7 @@ export async function createLead(data: {
     customerName: resolvedName,
     contactName: resolvedName,
     ...(resolvedPhone ? { phone: resolvedPhone, customerPhone: resolvedPhone } : {}),
+    ...(customerEmail ? { customerEmail } : {}),
     message: (data.message || 'Marketplace WhatsApp Inquiry').trim(),
     service: data.service || 'Marketplace Item',
     status: data.status || 'new',
@@ -640,6 +516,7 @@ export async function createNotification(data: {
    * cannot be forged for a company the sender never applied to.
    */
   applicationId?: string;
+  interviewId?: string;
   /** SEEKER-4: carried on a job_match notification so it can be traced back to its job. */
   jobId?: string;
 }) {
@@ -647,6 +524,28 @@ export async function createNotification(data: {
     ...data,
     read: false,
     createdAt: serverTimestamp() });
+}
+
+export async function duplicateJobAsDraft(job: DocumentData, companyId: string) {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('Sign in to duplicate a job.');
+  const title = `${String(job.title || 'Job').slice(0, 143)} (Copy)`;
+  const ref = doc(collection(db, 'jobs'));
+  const slug = `${generateJobSlug(title, job.companyName || 'Company', job.district || job.location || 'Theni')}-${ref.id.toLowerCase()}`;
+  const fields = [
+    'companyName', 'companyLogoUrl', 'companySlug', 'title', 'description', 'category', 'jobType',
+    'district', 'location', 'state', 'openings', 'experience', 'education', 'skills', 'salaryMin',
+    'salaryMax', 'salary', 'salaryType', 'isNegotiable', 'benefits', 'requirements', 'qualifications',
+    'responsibilities', 'workingHours', 'applicationMethod', 'contactPerson', 'phone', 'whatsapp', 'email',
+  ];
+  const copy = Object.fromEntries(fields.flatMap((key) => job[key] === undefined ? [] : [[key, job[key]]]));
+  await setDoc(ref, {
+    ...copy, title, slug, companyId, business_id: companyId, postedBy: uid, created_by: uid,
+    status: 'draft', approvalStatus: 'draft', approval_status: 'draft',
+    isActive: false, isPremium: false, isUrgent: false, viewCount: 0, applicationsCount: 0,
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+  });
+  return ref.id;
 }
 
 export async function getNotifications(userId: string) {
@@ -677,130 +576,15 @@ export async function markAllNotificationsRead(userId: string) {
 // ADMIN ACTIONS
 // ============================================================
 
-export async function approveCompany(companyId: string, adminId: string) {
-  const now = new Date();
-  const trialEndDate = new Date(now.getTime() + 15 * 24 * 60 * 60 * 1000); // exactly 15-day free trial
-
-  const company = await fetchDocument<{ ownerId?: string; name?: string; phone?: string; district?: string; slug?: string }>(
-    'companies',
-    companyId,
-  );
-
-  const derivedSlug = company?.slug || slugifyCompany(company?.name || companyId);
-
-  await updateDoc(doc(db, 'companies', companyId), {
-    slug: derivedSlug,
-    slugLower: derivedSlug.toLowerCase(),
-    approvalStatus: 'approved',
-    verificationStatus: 'verified',
-    isVerified: true,
-    isActive: true,
-    accountStatus: 'trial_active',
-    subscriptionStatus: 'trial_active',
-    subscriptionPlan: 'standard', // 15-day free trial applies ONLY to Standard plan
-    websiteStatus: 'active',
-    paymentStatus: 'unpaid',
-    trialStartDate: now,
-    trialEndDate: trialEndDate,
-    adminApprovedAt: now,
-    approvedBy: adminId,
-    updatedAt: serverTimestamp(),
+async function requestBusinessApproval(target: { companyId: string } | { userId: string }) {
+  const result = await safeApiFetch<{ success: boolean }>('/api/admin/business-approval', {
+    method: 'POST', headers: await sessionHeaders(), body: JSON.stringify(target),
   });
+  if (!result.ok || !result.data?.success) throw new Error(result.error || 'Could not approve this business.');
+}
 
-  // Guarantee slug reservation in companySlugs collection
-  try {
-    await setDoc(doc(db, 'companySlugs', derivedSlug), {
-      companyId,
-      ownerId: company?.ownerId || '',
-      approvedAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    }, { merge: true });
-  } catch (slugErr) {
-    console.warn('[approveCompany] Failed to reserve slug:', slugErr);
-  }
-
-  // Best-effort search engine indexing trigger
-  try {
-    if (typeof window !== 'undefined') {
-      void fetch('/api/seo/index-company', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ companyId, slug: derivedSlug }),
-      }).catch(() => 0);
-    }
-  } catch {
-    // non-blocking
-  }
-
-  if (company?.ownerId) {
-    try {
-      const userDoc = await fetchDocument<{ role?: string }>('users', company.ownerId);
-      const existingRole = userDoc?.role;
-      const preservedRole = (existingRole === 'business_owner' || existingRole === 'supplier' || existingRole === 'service_provider')
-        ? existingRole
-        : 'employer';
-
-      await updateDoc(doc(db, 'users', company.ownerId), {
-        role: preservedRole,
-        isEmployer: true,
-        companyId: companyId,
-        canPostJobs: true,
-        accountStatus: 'trial_active',
-        subscriptionStatus: 'trial_active',
-        subscriptionPlan: 'standard',
-        paymentStatus: 'unpaid',
-        trialStartDate: now,
-        trialEndDate: trialEndDate,
-        adminApprovedAt: now,
-        approvedBy: adminId,
-        'employerApplication.status': 'verified',
-        updatedAt: serverTimestamp(),
-      });
-    } catch { /* ignore if user doc does not exist yet */ }
-
-    // Create official trial record in subscriptions collection
-    try {
-      await addDoc(collection(db, 'subscriptions'), {
-        userId: company.ownerId,
-        companyId,
-        businessName: company.name || '',
-        companyName: company.name || '',
-        plan: 'standard',
-        status: 'trial',
-        amount: 0,
-        paymentStatus: 'unpaid',
-        startDate: now,
-        endDate: trialEndDate,
-        trialStartDate: now,
-        trialEndDate: trialEndDate,
-        autoRenew: false,
-        paymentMethod: 'FREE_TRIAL_15_DAYS',
-        adminApprovedAt: now,
-        approvedBy: adminId,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } catch (subErr) {
-      console.warn('[approveCompany] Failed to add subscription trial record:', subErr);
-    }
-
-    await createNotification({
-      userId: company.ownerId,
-      type: 'system',
-      title: 'Business Approved & 15-Day Free Trial Started! 🎉',
-      message: `Your business "${company.name}" is approved! Your 15-day Standard free trial has started. Build your company website, post jobs, and manage candidates.`,
-      actionUrl: `/employer/dashboard`,
-    });
-  }
-
-  await logActivity({
-    userId: adminId,
-    userName: 'Admin',
-    action: 'Business approved & 15-day trial started',
-    target: company?.name || companyId,
-    targetId: companyId,
-    details: `Trial valid until ${trialEndDate.toLocaleDateString('en-IN')}`,
-  });
+export async function approveCompany(companyId: string) {
+  await requestBusinessApproval({ companyId });
 }
 
 export async function rejectCompany(
@@ -851,178 +635,8 @@ export async function rejectCompany(
     targetId: companyId });
 }
 
-export async function approveBusinessOwner(userId: string, adminId: string) {
-  const now = new Date();
-  const userDoc = await fetchDocument<any>('users', userId);
-
-  const isTrial = userDoc?.selectedPlan === 'trial' || userDoc?.trialRequested;
-  const isPaid = userDoc?.paymentStatus === 'paid';
-  const selectedPlan = userDoc?.selectedPlan || userDoc?.subscriptionPlan || 'standard';
-  const targetCompanyId = userDoc?.companyId || userDoc?.employerApplication?.companyId;
-
-  const userUpdates: Record<string, any> = {
-    role: 'business_owner',
-    approvalStatus: 'approved',
-    accountStatus: 'active',
-    isEmployer: true,
-    canPostJobs: true,
-    approvedAt: serverTimestamp(),
-    adminApprovedAt: now,
-    approvedBy: adminId,
-    rejectionReason: '',
-    updatedAt: serverTimestamp(),
-  };
-
-  if (targetCompanyId && !userDoc?.companyId) {
-    userUpdates.companyId = targetCompanyId;
-  }
-
-  if (userDoc?.employerApplication) {
-    userUpdates['employerApplication.status'] = 'approved';
-    userUpdates['employerApplication.approvedAt'] = now;
-  }
-
-  let trialStartDate = now;
-  let trialEndDate = new Date(now.getTime() + 15 * 24 * 60 * 60 * 1000);
-
-  if (isTrial && !isPaid) {
-    // 15-Day Free Trial: preserve existing valid trial dates or initialize 15 days
-    const existingEnd = userDoc?.trialEndDate?.seconds
-      ? new Date(userDoc.trialEndDate.seconds * 1000)
-      : (userDoc?.trialEndDate ? new Date(userDoc.trialEndDate) : null);
-    const existingStart = userDoc?.trialStartDate?.seconds
-      ? new Date(userDoc.trialStartDate.seconds * 1000)
-      : (userDoc?.trialStartDate ? new Date(userDoc.trialStartDate) : null);
-
-    if (existingEnd && existingEnd > now) {
-      trialEndDate = existingEnd;
-    }
-    if (existingStart) {
-      trialStartDate = existingStart;
-    }
-
-    const trialDurationDays = 15;
-    userUpdates.subscriptionStatus = 'trial';
-    userUpdates.selectedPlan = 'trial';
-    userUpdates.trialEligible = false;
-    userUpdates.hasUsedFreeTrial = true;
-    userUpdates.trialStartedAt = trialStartDate;
-    userUpdates.trialStartDate = trialStartDate;
-    userUpdates.trialEndsAt = trialEndDate;
-    userUpdates.trialEndDate = trialEndDate;
-    userUpdates.trialDurationDays = trialDurationDays;
-    userUpdates.trialActivatedBy = adminId;
-    userUpdates.trialActivatedAt = now;
-  } else if (isPaid) {
-    // Paid Annual Subscription activated starting exactly from Admin Approval time
-    const planEndDate = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000);
-    userUpdates.subscriptionStatus = 'active';
-    userUpdates.subscriptionPlan = selectedPlan;
-    userUpdates.planStartDate = now;
-    userUpdates.planEndDate = planEndDate;
-    userUpdates.subscriptionStartDate = now;
-    userUpdates.subscriptionEndDate = planEndDate;
-    userUpdates.isPremium = true;
-  } else {
-    // Default fallback: activate 15-day trial if no paid plan was purchased
-    const trialDurationDays = 15;
-    const trialEndDate = new Date(now.getTime() + trialDurationDays * 24 * 60 * 60 * 1000);
-    userUpdates.subscriptionStatus = 'trial';
-    userUpdates.selectedPlan = 'trial';
-    userUpdates.trialEligible = false;
-    userUpdates.hasUsedFreeTrial = true;
-    userUpdates.trialStartedAt = now;
-    userUpdates.trialStartDate = now;
-    userUpdates.trialEndsAt = trialEndDate;
-    userUpdates.trialEndDate = trialEndDate;
-    userUpdates.trialDurationDays = trialDurationDays;
-    userUpdates.trialActivatedBy = adminId;
-    userUpdates.trialActivatedAt = now;
-  }
-
-  await updateDoc(doc(db, 'users', userId), userUpdates);
-
-  // If user already has a company, also mark verified, active, and sync plan
-  if (targetCompanyId) {
-    try {
-      const compDoc = await fetchDocument<any>('companies', targetCompanyId);
-      const derivedSlug = compDoc?.slug || slugifyCompany(compDoc?.name || userDoc?.displayName || targetCompanyId);
-
-      const companyUpdates: Record<string, any> = {
-        slug: derivedSlug,
-        slugLower: derivedSlug.toLowerCase(),
-        approvalStatus: 'approved',
-        verificationStatus: 'verified',
-        isVerified: true,
-        isActive: true,
-        accountStatus: 'active',
-        adminApprovedAt: now,
-        approvedBy: adminId,
-        updatedAt: serverTimestamp(),
-      };
-
-      if (isTrial && !isPaid) {
-        companyUpdates.trialStartDate = trialStartDate;
-        companyUpdates.trialEndDate = trialEndDate;
-        companyUpdates.subscriptionStatus = 'trial';
-        companyUpdates.subscriptionPlan = 'standard';
-      } else if (isPaid) {
-        const planEndDate = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000);
-        companyUpdates.subscriptionPlan = selectedPlan;
-        companyUpdates.subscriptionStatus = 'active';
-        companyUpdates.subscriptionStartDate = now;
-        companyUpdates.subscriptionEndDate = planEndDate;
-        companyUpdates.isPremium = true;
-      }
-
-      await updateDoc(doc(db, 'companies', targetCompanyId), companyUpdates);
-
-      // Reserve slug in companySlugs
-      try {
-        await setDoc(doc(db, 'companySlugs', derivedSlug), {
-          companyId: targetCompanyId,
-          ownerId: userId,
-          approvedAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        }, { merge: true });
-      } catch (slugErr) {
-        console.warn('[approveBusinessOwner] Failed to reserve slug:', slugErr);
-      }
-
-      // Best-effort search engine indexing trigger
-      try {
-        if (typeof window !== 'undefined') {
-          void fetch('/api/seo/index-company', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ companyId: targetCompanyId, slug: derivedSlug }),
-          }).catch(() => 0);
-        }
-      } catch {
-        // non-blocking
-      }
-    } catch (cErr) {
-      console.warn('[approveBusinessOwner] Note updating company:', cErr);
-    }
-  }
-
-  await createNotification({
-    userId,
-    type: 'system',
-    title: isTrial && !isPaid ? '15-Day Free Trial Approved & Activated! 🎉' : 'Business Account Approved! 🎉',
-    message: isTrial && !isPaid
-      ? 'Your 15-day Free Trial has been approved and activated by THENIJOBS Admin. You now have full access to your Business Owner Dashboard, job postings, and company tools.'
-      : `Your ${selectedPlan.toUpperCase()} Business Owner account has been approved by admin. You now have full access to your Business Owner Dashboard.`,
-    actionUrl: '/employer/dashboard',
-  });
-
-  await logActivity({
-    userId: adminId,
-    userName: 'Admin',
-    action: isTrial && !isPaid ? 'Business Owner trial activated' : 'Business Owner paid plan approved',
-    target: userDoc?.displayName || userDoc?.email || userId,
-    targetId: userId,
-  });
+export async function approveBusinessOwner(userId: string) {
+  await requestBusinessApproval({ userId });
 }
 
 export async function rejectBusinessOwner(userId: string, adminId: string, reason: string) {
@@ -1181,122 +795,27 @@ async function notifyMatchingJobAlerts(
   }
 }
 
-export async function approveJob(jobId: string, adminId: string) {
-  const jobRef = doc(db, 'jobs', jobId);
-
-  // SEEKER-4: the whole approval transition runs inside a transaction so two near-simultaneous
-  // approve calls (a double-click, or two admin tabs on the same job) can never both pass —
-  // only the call that wins the transaction proceeds to notify anyone. A plain read-then-write
-  // (the previous shape) cannot guarantee this: both calls could read "not yet active" before
-  // either one writes.
-  const alreadyApproved = await runTransaction(db, async (tx) => {
-    const snap = await tx.get(jobRef);
-    if (snap.exists() && (snap.data() as any).status === 'active') {
-      return true;
-    }
-    const d = snap.data() as any;
-    const updates: Record<string, any> = {
-      isActive: true,
-      status: 'active',
-      approvalStatus: 'approved',
-      approval_status: 'approved',
-      approvedBy: adminId,
-      approved_by: adminId,
-      approvedAt: serverTimestamp(),
-      approved_at: serverTimestamp(),
-      publishedAt: serverTimestamp(),
-      published_at: serverTimestamp(),
-      rejectionReason: '',
-      rejection_reason: '',
-      updatedAt: serverTimestamp(),
-      updated_at: serverTimestamp(),
-    };
-    if (!d?.slug && d?.title) {
-      updates.slug = generateJobSlug(d.title, d.companyName || 'Company', d.district || d.location || 'Theni');
-    }
-    tx.update(jobRef, updates);
-    return false;
+export async function moderateJob(jobId: string, action: 'approve' | 'renew' | 'reject' | 'archive', reason?: string) {
+  const result = await safeApiFetch<{ success: boolean; changed: boolean; deadline?: string }>('/api/admin/jobs/moderate', {
+    method: 'POST', headers: await sessionHeaders(), body: JSON.stringify({ jobId, action, reason }),
   });
-
-  if (alreadyApproved) return;
-
-  const job = await fetchDocument<{ postedBy?: string; title?: string; category?: string; district?: string; jobType?: string; companyName?: string }>(
-    'jobs',
-    jobId,
-  );
-
-  if (job?.postedBy) {
-    await createNotification({
-      userId: job.postedBy,
-      type: 'system',
-      title: 'Job Approved! ✅',
-      message: `Your job posting "${job.title}" is now live.`,
-      actionUrl: `/employer/jobs` });
-  }
-
-  await notifyMatchingJobAlerts(jobId, job ?? null);
-
-  // Best-effort Google Indexing notification for newly approved job
-  try {
-    const jobSlug = (job as any)?.slug || jobId;
-    if (typeof window !== 'undefined') {
-      fetch('/api/seo/index-job', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jobId, slug: jobSlug, type: 'URL_UPDATED' }),
-      }).catch((e) => console.warn('[Indexing API Background Call]:', e));
-    }
-  } catch (idxErr) {
-    console.warn('[Indexing Call Exception]:', idxErr);
-  }
-
-  await logActivity({
-    userId: adminId,
-    userName: 'Admin',
-    action: 'Job approved',
-    target: job?.title || jobId,
-    targetId: jobId });
+  if (!result.ok || !result.data?.success) throw new Error(result.error || 'Could not update the job.');
+  return result.data;
 }
 
-export async function rejectJob(jobId: string, adminId: string, reason?: string) {
-  await updateDoc(doc(db, 'jobs', jobId), {
-    isActive: false,
-    status: 'rejected',
-    // Same contract as approveJob — the admin list keys off approvalStatus.
-    approvalStatus: 'rejected',
-    approval_status: 'rejected',
-    rejectedBy: adminId,
-    rejected_by: adminId,
-    rejectedAt: serverTimestamp(),
-    rejected_at: serverTimestamp(),
-    rejectionReason: reason || '',
-    rejection_reason: reason || '',
-    updatedAt: serverTimestamp(),
-    updated_at: serverTimestamp(),
-  });
-
-  const job = await fetchDocument<{ postedBy?: string; title?: string }>(
-    'jobs',
-    jobId,
-  );
-
-  if (job?.postedBy) {
-    await createNotification({
-      userId: job.postedBy,
-      type: 'system',
-      title: 'Job Posting Needs Changes',
-      message: reason
-        ? `Your job "${job.title}" was not approved. Reason: ${reason}. Please update and resubmit.`
-        : `Your job posting "${job.title}" requires changes before it can go live.`,
-      actionUrl: `/employer/jobs` });
+export async function approveJob(jobId: string) {
+  const result = await moderateJob(jobId, 'approve');
+  if (!result.changed) return;
+  try {
+    const job = await fetchDocument<{ title?: string; category?: string; district?: string; jobType?: string; companyName?: string }>('jobs', jobId);
+    await notifyMatchingJobAlerts(jobId, job ?? null);
+  } catch {
+    console.warn('[Job approval] Matching alerts could not be sent.');
   }
+}
 
-  await logActivity({
-    userId: adminId,
-    userName: 'Admin',
-    action: 'Job rejected',
-    target: job?.title || jobId,
-    targetId: jobId });
+export async function rejectJob(jobId: string, reason: string) {
+  await moderateJob(jobId, 'reject', reason);
 }
 
 export async function updateUserRole(

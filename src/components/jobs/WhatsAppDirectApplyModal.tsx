@@ -3,8 +3,7 @@
 import { useState, useId } from 'react';
 import { X, MessageCircle, Send, CheckCircle2, User, Phone, GraduationCap, MapPin, Briefcase } from 'lucide-react';
 import { sanitizeWhatsAppPhone, THENI_TALUKS } from '@/lib/constants';
-import { db } from '@/lib/firebase/config';
-import { collection, addDoc, serverTimestamp, doc, updateDoc, increment } from 'firebase/firestore';
+import { applyToJob } from '@/lib/firebase/firestoreService';
 import { useToast } from '@/contexts/ToastContext';
 
 interface JobDetailInfo {
@@ -110,49 +109,19 @@ export default function WhatsAppDirectApplyModal({
 
     setSubmitting(true);
     try {
-      // 1. Record application in Firestore
-      await addDoc(collection(db, 'applications'), {
-        jobId: job.id,
-        jobTitle: job.title,
-        jobSlug: job.slug || '',
-        companyId: job.companyId,
-        companyName: job.companyName,
-        seekerId: user?.uid || `wa_guest_${Date.now()}`,
-        seekerName: name.trim(),
-        seekerPhone: phone.trim(),
-        seekerEmail: user?.email || '',
-        appliedVia: 'whatsapp',
-        seekerTaluk: taluk,
-        seekerQualification: qualification,
-        seekerExperience: experience,
-        status: 'applied',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-
-      // 2. Increment application count on the job
-      try {
-        const jobRef = doc(db, 'jobs', job.id);
-        await updateDoc(jobRef, {
-          applicationsCount: increment(1),
-          updatedAt: serverTimestamp(),
-        });
-      } catch {
-        // Job doc increment fallback
+      if (!employerPhone) {
+        toast.warning('This job does not have a WhatsApp contact number.');
+        return;
       }
-
-      setSubmitted(true);
-      toast.success('விண்ணப்பம் பதிவு செய்யப்பட்டது! WhatsApp திறக்கப்படுகிறது...');
-
-      // 3. Open WhatsApp Web or App
-      const message = generateMessage();
-      const whatsappUrl = `https://wa.me/${employerPhone}?text=${encodeURIComponent(message)}`;
-      
-      setTimeout(() => {
-        window.open(whatsappUrl, '_blank', 'noopener,noreferrer');
+      if (user?.uid) {
+        await applyToJob({
+          jobId: job.id, name, phone, taluk,
+          qualification: String(qualification), experience: String(experience), appliedVia: 'whatsapp',
+        });
         onSuccess();
-        onClose();
-      }, 800);
+      }
+      setSubmitted(true);
+      window.location.assign(`https://wa.me/${employerPhone}?text=${encodeURIComponent(generateMessage())}`);
     } catch (err: any) {
       console.error('WhatsApp apply error:', err);
       toast.error('விண்ணப்பம் பதிவதில் பிழை ஏற்பட்டது. மீண்டும் முயற்சிக்கவும்.');

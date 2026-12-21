@@ -124,11 +124,10 @@ test('THENIJOBS Production Domain Redirect Loop Prevention Suite', async (t) => 
       'Proxy must NEVER set destination host to apex thenijobs.com'
     );
 
-    // Invariant C: Must contain canonical domain check to prevent self-redirect
-    assert.ok(
-      proxySource.includes("hostname === 'www.thenijobs.com'"),
-      'Proxy must check for canonical hostname and return next()'
-    );
+    const aliasCheck = /const isAliasHost\s*=\s*([\s\S]+?);/.exec(proxySource)?.[1];
+    assert.ok(aliasCheck);
+    assert.doesNotMatch(aliasCheck, /www\.thenijobs\.com/, 'The canonical hostname must not be treated as an alias.');
+    assert.match(proxySource, /if \(isAliasHost\) \{[\s\S]*?NextResponse\.redirect\(url, 301\)/);
 
     // Invariant D: Must alias thenijobs.com, thenijobs.in, www.thenijobs.in
     assert.ok(proxySource.includes("hostname === 'thenijobs.com'"), 'Must alias thenijobs.com');

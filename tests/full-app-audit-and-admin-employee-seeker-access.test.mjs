@@ -19,10 +19,8 @@ describe('THENIJOBS — Full App Audit & Admin/Employee/Seeker Cross-Portal Veri
         rulesContent.includes('employeeIds') && rulesContent.includes('request.auth.uid in get(/databases/$(database)/documents/companies/$(companyId)).data.employeeIds'),
         'isCompanyOwner must check company.employeeIds array for employee access'
       );
-      assert.ok(
-        rulesContent.includes("get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['employer', 'business_owner', 'employee']"),
-        'isCompanyOwner must verify linked companyId for employee role'
-      );
+      const companyOwner = /function isCompanyOwner\(companyId\) \{([\s\S]+?)\n\s*\}/.exec(rulesContent)?.[1] || '';
+      assert.doesNotMatch(companyOwner, /documents\/users/, 'Membership is based on the company record.');
     });
 
     test('companies read rule permits employees to read their own company document', () => {
@@ -45,27 +43,11 @@ describe('THENIJOBS — Full App Audit & Admin/Employee/Seeker Cross-Portal Veri
 
   // ─── 2. Canonical Company Resolution & Employee Hook ───────────────────────
   describe('2. Canonical Company Resolution & Employee Hook Synchronization', () => {
-    const resolverPath = path.resolve('src/lib/company/companyResolver.ts');
-    const resolverContent = fs.readFileSync(resolverPath, 'utf-8');
     const hookPath = path.resolve('src/hooks/useEmployerCompany.ts');
     const hookContent = fs.readFileSync(hookPath, 'utf-8');
 
-    test('companyResolver queries by employeeIds array to resolve company for staff users', () => {
-      assert.ok(
-        resolverContent.includes("where('employeeIds', 'array-contains', user.uid)"),
-        'resolveCanonicalCompany must query where employeeIds array-contains user.uid'
-      );
-    });
-
-    test('linkUserToCompany preserves employee role without overwriting to business_owner', () => {
-      assert.ok(
-        resolverContent.includes('export async function linkUserToCompany('),
-        'linkUserToCompany must exist'
-      );
-      assert.ok(
-        resolverContent.includes('(user as any).role || \'employee\''),
-        'Must pass through employee role when linking employee to company'
-      );
+    test('loading an employer company does not overwrite employee roles', () => {
+      assert.doesNotMatch(hookContent, /setDoc|updateDoc|role: 'business_owner'/);
     });
 
     test('useEmployerCompany hook resolves company via employeeIds fallback query', () => {
@@ -188,13 +170,12 @@ describe('THENIJOBS — Full App Audit & Admin/Employee/Seeker Cross-Portal Veri
 
     test('Edge proxy permanently redirects alias domains and protects canonical host', () => {
       assert.ok(
-        proxyContent.includes("export function proxy(request: NextRequest)"),
+        /export (?:async )?function proxy\(request: NextRequest\)/.test(proxyContent),
         'proxy.ts must export function proxy'
       );
-      assert.ok(
-        proxyContent.includes("hostname === 'www.thenijobs.com'"),
-        'proxy must detect canonical host'
-      );
+      const aliasCheck = /const isAliasHost\s*=\s*([\s\S]+?);/.exec(proxyContent)?.[1];
+      assert.ok(aliasCheck);
+      assert.doesNotMatch(aliasCheck, /www\.thenijobs\.com/);
       assert.ok(
         proxyContent.includes("NextResponse.redirect(url, 301)"),
         'proxy must return HTTP 301 redirect for apex and alias hosts'

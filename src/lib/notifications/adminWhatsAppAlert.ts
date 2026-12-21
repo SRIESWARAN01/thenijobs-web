@@ -6,7 +6,7 @@
  */
 
 import { getAdminFirestore } from '@/lib/firebase/firebaseAdmin';
-import { SITE_CONTACT } from '@/lib/constants';
+import { FREE_TRIAL_NAME, SITE_CONTACT } from '@/lib/constants';
 
 export interface PaymentAlertInput {
   companyName?: string;
@@ -141,12 +141,12 @@ export async function sendAdminTrialWhatsAppAlert(input: FreeTrialAlertInput): P
   const ownerName = input.ownerName?.trim() || 'Business Owner';
   const phone = input.phone || '—';
   const email = input.email || '—';
-  const plan = input.planName || 'Standard Plan (7-Day Free Trial)';
+  const plan = input.planName || `Standard Plan (${FREE_TRIAL_NAME})`;
   const startDate = input.trialStartDate || new Date().toLocaleDateString('en-IN');
   const expiryDate = input.trialExpiryDate || new Date(Date.now() + 7 * 86400000).toLocaleDateString('en-IN');
 
   const formattedMessage = [
-    '⭐ *NEW 7-DAY FREE TRIAL REGISTRATION!*',
+    `⭐ *NEW ${FREE_TRIAL_NAME.toUpperCase()} REGISTRATION!*`,
     '',
     `*Company:* ${companyName}`,
     `*Owner:* ${ownerName}`,

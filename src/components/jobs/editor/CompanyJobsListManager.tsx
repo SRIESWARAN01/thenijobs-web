@@ -12,14 +12,14 @@ import {
   ActionMenu, Button, DataTable, Pill, ViewToggle, useViewMode,
   type ActionItem, type Column,
 } from '@/components/dashboard';
-import { updateDocument, deleteDocument, createDocument } from '@/lib/firebase/firestoreService';
+import { updateDocument, deleteDocument, duplicateJobAsDraft } from '@/lib/firebase/firestoreService';
 import { where, orderBy } from 'firebase/firestore';
 import JobShareModal from '@/components/employer/JobShareModal';
 import UrgentHiringBadgeModal from '@/components/employer/UrgentHiringBadgeModal';
 import UrgentSpotlightBadge from '@/components/jobs/UrgentSpotlightBadge';
 import WhatsAppStatusGeneratorModal from '@/components/jobs/WhatsAppStatusGeneratorModal';
 import { useToast } from '@/contexts/ToastContext';
-import { generateJobSlug } from '@/lib/seo/jobSlug';
+import { jobDeadline } from '@/lib/seo/expiredJobUtils';
 
 type JobStatus = 'active' | 'pending' | 'rejected' | 'paused' | 'draft' | 'closed' | 'expired';
 type TabFilter = 'all' | JobStatus;
@@ -47,6 +47,9 @@ interface JobDoc {
   rejectionReason?: string;
   createdAt?: any;
   deadline?: any;
+  applicationDeadline?: any;
+  expiryDate?: any;
+  expiresAt?: any;
   companyId?: string;
 }
 
@@ -71,22 +74,12 @@ const STATUS_STYLES: Record<JobStatus, { bg: string; text: string; dot: string; 
 };
 
 function resolveStatus(j: JobDoc): JobStatus {
+  if (j.status === 'draft') return 'draft';
   if (j.status === 'expired') return 'expired';
-  // Check if deadline has passed
-  if (j.deadline) {
-    try {
-      let d: Date | null = null;
-      if (typeof j.deadline === 'string' && j.deadline.includes('/')) {
-        const parts = j.deadline.split('/');
-        d = new Date(Number(parts[2]), Number(parts[1]) - 1, Number(parts[0]));
-      } else {
-        d = typeof j.deadline === 'string' ? new Date(j.deadline) : (j.deadline?.toDate ? j.deadline.toDate() : new Date(j.deadline));
-      }
-      if (d && !isNaN(d.getTime()) && d < new Date()) return 'expired';
-    } catch {
-      // ignore
-    }
-  }
+  // The same deadline rules as the public pages: date-only values stay open
+  // through the advertised day in Tamil Nadu.
+  const deadline = jobDeadline(j);
+  if (deadline && deadline < new Date()) return 'expired';
   if (j.status === 'rejected' || j.approvalStatus === 'rejected') return 'rejected';
   if (j.status === 'paused') return 'paused';
   if (j.status === 'closed') return 'closed';
@@ -188,21 +181,7 @@ export default function CompanyJobsListManager({ companyId, companyName, basePat
   const handleDuplicate = async (job: JobDoc) => {
     setActionLoading(job.id);
     try {
-      const { id: _id, createdAt: _ca, viewCount: _vc, applicationsCount: _ac, status: _s, isActive: _ia, ...rest } = job as any;
-      const newTitle = `${job.title} (Copy)`;
-      const newSlug = generateJobSlug(newTitle, rest.companyName || 'Company', rest.district || rest.location || 'Theni');
-      await createDocument('jobs', {
-        ...rest,
-        title: newTitle,
-        slug: newSlug,
-        status: 'draft',
-        isActive: false,
-        viewCount: 0,
-        applicationsCount: 0,
-        companyId,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      });
+      await duplicateJobAsDraft(job, companyId);
       onWrite?.('Duplicated job posting', `"${job.title}" duplicated as a new draft`);
       toast.success('Job duplicated as draft!');
     } catch (e: any) {

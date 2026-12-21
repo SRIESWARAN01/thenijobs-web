@@ -5,6 +5,7 @@ import { X, ShieldCheck, Lock, Loader2, AlertCircle, CheckCircle2, ArrowRight, R
 import { auth } from '@/lib/firebase/config';
 import { AI_CONNECTION_FEE_INR } from '@/lib/constants';
 import { useToast } from '@/contexts/ToastContext';
+import { loadRazorpayScript } from '@/lib/razorpayCheckout';
 
 interface AIConnectionFeeModalProps {
   isOpen: boolean;
@@ -12,23 +13,6 @@ interface AIConnectionFeeModalProps {
   userName?: string;
   userEmail?: string;
   onActivated?: () => void;
-}
-
-// Same dynamic-load pattern as SeekerPublicProfileModal.tsx -- duplicated rather than shared for
-// the same reason that file gives: small, self-contained, and this component's own activation
-// wait (polling, not a Firestore listener -- see below) is different enough not to warrant it.
-function loadRazorpayScript(): Promise<boolean> {
-  return new Promise((resolve) => {
-    if (typeof window === 'undefined') return resolve(false);
-    if ((window as any).Razorpay) return resolve(true);
-
-    const script = document.createElement('script');
-    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-    script.async = true;
-    script.onload = () => resolve(true);
-    script.onerror = () => resolve(false);
-    document.body.appendChild(script);
-  });
 }
 
 const POLL_INTERVAL_MS = 2000;
@@ -138,8 +122,8 @@ export default function AIConnectionFeeModal({
 
       const options = {
         key: orderData.key,
-        amount: Math.round(AI_CONNECTION_FEE_INR * 100),
-        currency: 'INR',
+        amount: orderData.amountPaise,
+        currency: orderData.currency,
         name: 'THENIJOBS',
         description: 'AI Key Connection — One-Time Fee',
         image: '/logo.png',

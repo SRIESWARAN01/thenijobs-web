@@ -2,6 +2,7 @@
 
 import { useMemo, useEffect, useRef } from 'react';
 import type { Company, User } from '@/lib/types';
+import { sessionHeaders } from '@/lib/api/sessionHeaders';
 import {
   computeSubscriptionState,
   type SubscriptionState,
@@ -46,14 +47,12 @@ export function useSubscriptionStatus(
       hasReconciledRef.current = true;
 
       // C5 FIX: Call server-side API instead of writing to Firestore directly
-      fetch('/api/subscription/reconcile', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          companyId: company.id,
-          ownerUid: user?.uid,
-        }),
+      sessionHeaders().then((headers) => fetch('/api/subscription/reconcile', {
+        method: 'POST', headers, body: JSON.stringify({ companyId: company.id }),
+      })).then((response) => {
+        if (!response.ok) hasReconciledRef.current = false;
       }).catch((err) => {
+        hasReconciledRef.current = false;
         console.warn('[useSubscriptionStatus] Server reconciliation error:', err);
       });
     }

@@ -262,12 +262,12 @@ describe('THENIJOBS Google Sign-In with Automatic Account Creation Suite', () =>
     const selectRoleContent = fs.readFileSync(selectRoleRoutePath, 'utf8');
 
     assert.ok(
-      selectRoleContent.includes("ALLOWED_PUBLIC_ROLES = ['job_seeker', 'business_owner']"),
+      selectRoleContent.includes("role !== 'job_seeker' && role !== 'business_owner'"),
       'select-role route must restrict roles to job_seeker and business_owner'
     );
     assert.ok(
-      selectRoleContent.includes("status: 403"),
-      'select-role route must return 403 Forbidden for unauthorized or admin roles'
+      selectRoleContent.includes("Invalid sign-in provider or account type"),
+      'select-role route must reject invalid roles before writing the profile'
     );
   });
 

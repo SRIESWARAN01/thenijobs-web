@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { Lock, PhoneCall, MessageCircle, X, ShieldAlert, CheckCircle2 } from 'lucide-react';
-import { SITE_CONTACT } from '@/lib/constants';
+import { FREE_TRIAL_NAME, SITE_CONTACT } from '@/lib/constants';
 import { generateAdminWhatsAppEnquiryUrl } from '@/lib/subscriptionService';
 
 interface FeatureLockModalProps {
@@ -33,7 +33,7 @@ export default function FeatureLockModal({
     company,
     user,
     featureName,
-    status: isTrialExpired ? 'Trial Expired — Renewal Required' : 'Pending Admin Verification (7-Day Free Trial)',
+    status: isTrialExpired ? 'Trial Expired — Renewal Required' : `Pending Admin Verification (${FREE_TRIAL_NAME})`,
   });
 
   return (
@@ -65,7 +65,7 @@ export default function FeatureLockModal({
           <p className="text-xs sm:text-sm text-slate-600 mt-2 leading-relaxed">
             {isTrialExpired ? (
               <>
-                Your <strong>7-day free trial has expired</strong>. To unlock <strong>{featureName}</strong> and continue hiring in Theni, please upgrade or renew your plan.
+                Your <strong>{FREE_TRIAL_NAME} has expired</strong>. To unlock <strong>{featureName}</strong> and continue hiring in Theni, please upgrade or renew your plan.
               </>
             ) : (
               <>

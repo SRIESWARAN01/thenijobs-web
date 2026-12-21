@@ -21,6 +21,8 @@ import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/contexts/ToastContext';
 import { followCompany, unfollowCompany, isFollowingCompany, createDocument, saveJob, unsaveJob, getSavedJobs } from '@/lib/firebase/firestoreService';
 import { slugify } from '@/lib/seo/jobSlug';
+import { BUSINESS_CATEGORY_SITEMAP_SLUGS } from '@/lib/seo/businessCategories';
+import { LOCATIONS_DATA } from '@/components/seo/locationData';
 
 export default function CompanyProfileClient({ company, jobs = [], reviews = [] }: {
   company: any; jobs: any[]; reviews: any[];
@@ -28,7 +30,7 @@ export default function CompanyProfileClient({ company, jobs = [], reviews = [] 
   const { user } = useAuth();
   const toast = useToast();
   const uid = user?.uid;
-  const isOwnCompany = !!uid && uid === company?.ownerId;
+  const isOwnCompany = !!uid && (uid === company?.ownerId || user?.companyId === company.id);
 
   const [activeTab, setActiveTab] = useState('about');
   // SEEKER-1: this used to be a bare `useState(false)` toggle with no persistence at all —
@@ -177,9 +179,6 @@ export default function CompanyProfileClient({ company, jobs = [], reviews = [] 
     }
   };
 
-  // NOTE: SEO meta tags, JSON-LD, and robots directives are now handled
-  // exclusively in CompanyProfilePageClient.tsx to avoid duplicate injection.
-
   const planSlug = (company?.subscriptionPlan || 'free').toLowerCase();
   const themeGradient = planSlug === 'enterprise'
     ? 'from-blue-600 via-blue-700 to-indigo-800'
@@ -200,9 +199,11 @@ export default function CompanyProfileClient({ company, jobs = [], reviews = [] 
     { id: 'reviews', label: `Reviews (${reviews.length || company.reviewCount || 0})`, show: enabledSec.reviews !== false },
   ].filter(t => t.show);
 
-  const employeesCount = company.employeeCount || company.companySize || company.employees || '10-50';
+  const employeesCount = company.employeeCount || company.companySize || company.employees || '—';
   const openJobsCount = jobs.length;
-  const established = company.foundedYear || company.establishedYear || company.since || '2018';
+  const established = company.foundedYear || company.establishedYear || company.since || '—';
+  const category = slugify(company.category);
+  const district = slugify(company.district);
   const logoChar = company.name?.[0]?.toUpperCase() || 'C';
   const reviewCount = reviews.length || company.reviewCount || 0;
 
@@ -360,7 +361,7 @@ export default function CompanyProfileClient({ company, jobs = [], reviews = [] 
 
                 {company.category && (
                   <Link
-                    href={`/businesses/${slugify(company.category)}`}
+                    href={BUSINESS_CATEGORY_SITEMAP_SLUGS.includes(category) ? `/businesses/${category}` : '/businesses'}
                     className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 hover:bg-blue-100 transition-colors text-xs font-semibold"
                   >
                     <Tag size={11} /> {company.category}
@@ -368,11 +369,11 @@ export default function CompanyProfileClient({ company, jobs = [], reviews = [] 
                 )}
 
                 <Link
-                  href={`/jobs-in-${(company.district || 'theni').toLowerCase().replace(/\s+/g, '-')}`}
+                  href={Object.hasOwn(LOCATIONS_DATA, district) ? `/jobs-in-${district}` : '/jobs'}
                   className="flex items-center gap-1 text-gray-600 hover:text-blue-700 transition-colors min-w-0"
                 >
                   <MapPin className="w-3.5 h-3.5 text-gray-400 shrink-0" />
-                  <span className="truncate">{company.district ? `${company.district}, Tamil Nadu` : 'Theni, Tamil Nadu'}</span>
+                  <span className="truncate">{[company.district, company.state].filter(Boolean).join(', ') || 'Browse jobs'}</span>
                 </Link>
               </div>
             </div>
@@ -408,6 +409,7 @@ export default function CompanyProfileClient({ company, jobs = [], reviews = [] 
             </div>
 
             {/* Official Landing Website Link Banner */}
+            {company.landingPublished !== false && (
             <div className="mt-4 p-3.5 rounded-2xl bg-gradient-to-r from-blue-50 via-indigo-50 to-purple-50 border border-blue-200/80 flex flex-col sm:flex-row items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-xs">
@@ -426,6 +428,7 @@ export default function CompanyProfileClient({ company, jobs = [], reviews = [] 
                 <ArrowRight size={13} />
               </Link>
             </div>
+            )}
 
           </div>
 
@@ -676,7 +679,7 @@ export default function CompanyProfileClient({ company, jobs = [], reviews = [] 
                 <div>
                   <h3 className="text-sm font-bold text-gray-900 mb-2">About Company</h3>
                   {(() => {
-                    const descText = company.description || `${company.name} is a leading professional business in ${company.district || 'Theni'}, dedicated to providing top-quality products, services, and local career opportunities.`;
+                    const descText = company.description || company.tagline || `Contact ${company.name} for more information.`;
                     const isLong = descText.length > 250;
                     return (
                       <div>
@@ -748,7 +751,7 @@ export default function CompanyProfileClient({ company, jobs = [], reviews = [] 
 
               {/* Open Jobs Section inside About Tab */}
               {jobs.length > 0 && (
-                <div className="lg:col-span-2 lg:order-3 bg-white rounded-3xl border border-gray-100 p-5 sm:p-6 shadow-sm">
+                <div id="open-jobs" className="scroll-mt-24 lg:col-span-2 lg:order-3 bg-white rounded-3xl border border-gray-100 p-5 sm:p-6 shadow-sm">
                   <div className="flex items-center justify-between mb-4">
                     <h2 className="text-lg font-bold text-gray-900">Open Jobs</h2>
                     <button onClick={() => setActiveTab('jobs')} className="text-xs font-bold text-blue-600 hover:underline flex items-center gap-1">
@@ -760,19 +763,21 @@ export default function CompanyProfileClient({ company, jobs = [], reviews = [] 
                     {jobs.slice(0, 4).map((job) => (
                       <div key={job.id} className="border border-gray-100 rounded-2xl p-4 bg-gray-50/50 hover:bg-white hover:shadow-md transition-all flex flex-col justify-between">
                         <div>
-                          <h3 className="font-bold text-gray-900 text-sm truncate">{job.title}</h3>
+                          <h3 className="font-bold text-gray-900 text-sm truncate">
+                            <Link href={`/jobs/${job.slug || job.id}`} className="hover:underline">{job.title}</Link>
+                          </h3>
                           <div className="text-xs font-bold text-emerald-600 mt-1">
                             {job.salary || 'Rs. Negotiable'}
                           </div>
                           <div className="flex items-center gap-1 text-xs text-gray-500 mt-1">
                             <MapPin size={12} className="text-gray-400" />
-                            <span>{job.district || company.district || 'Theni'}</span>
+                            <span>{job.location || job.district || company.district}</span>
                           </div>
                         </div>
 
                         <div className="mt-4 flex items-center gap-2">
                           <Link
-                            href={`/jobs/${job.id}`}
+                            href={`/jobs/${job.slug || job.id}`}
                             className="flex-1 py-2 rounded-xl bg-blue-600 text-white text-xs font-bold text-center hover:bg-blue-700 transition-colors block"
                           >
                             Apply
@@ -790,6 +795,21 @@ export default function CompanyProfileClient({ company, jobs = [], reviews = [] 
                       </div>
                     ))}
                   </div>
+                  {jobs.length > 4 && (
+                    <details className="mt-4 text-sm">
+                      <summary className="cursor-pointer font-semibold text-blue-700">More openings at {company.name} ({jobs.length - 4})</summary>
+                      <ul className="mt-2 divide-y divide-gray-100">
+                        {jobs.slice(4).map(job => (
+                          <li key={job.id} className="py-2">
+                            <Link href={`/jobs/${job.slug || job.id}`} prefetch={false} className="font-semibold text-blue-700 hover:underline">
+                              {job.title}
+                            </Link>
+                            <span className="ml-2 text-gray-600">{job.location} · {job.salary}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
                 </div>
               )}
 
@@ -855,15 +875,6 @@ export default function CompanyProfileClient({ company, jobs = [], reviews = [] 
                       <span>{company.address || `${company.district}, Tamil Nadu`}</span>
                     </div>
 
-                    {company.proofNumber && (
-                      <div className="flex items-center gap-3 text-xs text-blue-900 bg-blue-50 p-2.5 rounded-xl border border-blue-200">
-                        <ShieldCheck size={16} className="text-blue-600 shrink-0" />
-                        <div>
-                          <span className="font-bold">{company.proofType || 'Govt Verification Proof'}: </span>
-                          <span className="font-mono font-bold">{company.proofNumber}</span>
-                        </div>
-                      </div>
-                    )}
                   </div>
 
                   {/* Send Inquiry Box */}
@@ -1137,7 +1148,7 @@ export default function CompanyProfileClient({ company, jobs = [], reviews = [] 
                       >
                         {savedJobIds.includes(job.id) ? <Bookmark size={16} className="fill-current" /> : <BookmarkPlus size={16} />}
                       </button>
-                      <Link href={`/jobs/${job.id}`} className="px-4 py-2 bg-blue-600 text-white text-xs font-bold rounded-xl hover:bg-blue-700 transition-colors">
+                      <Link href={`/jobs/${job.slug || job.id}`} className="px-4 py-2 bg-blue-600 text-white text-xs font-bold rounded-xl hover:bg-blue-700 transition-colors">
                         Apply
                       </Link>
                     </div>

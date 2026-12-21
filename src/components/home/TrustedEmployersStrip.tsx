@@ -15,10 +15,13 @@ interface EmployerLogo {
   initials: string;
 }
 
-export default function TrustedEmployersStrip() {
-  const [employers, setEmployers] = useState<EmployerLogo[]>([]);
+export default function TrustedEmployersStrip({ employers: initialEmployers }: {
+  employers?: Array<{ id: string; slug: string; name: string; logoUrl?: string; initials: string }>;
+}) {
+  const [employers, setEmployers] = useState<EmployerLogo[]>(initialEmployers || []);
 
   useEffect(() => {
+    if (initialEmployers) return;
     let cancelled = false;
     async function load() {
       try {
@@ -50,7 +53,7 @@ export default function TrustedEmployersStrip() {
     load();
 
     return () => { cancelled = true; };
-  }, []);
+  }, [initialEmployers]);
 
   if (employers.length === 0) return null;
 

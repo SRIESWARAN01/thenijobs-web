@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { X, Loader2, Check, Banknote, FileText, Zap, Users, Calendar, Phone, Video } from 'lucide-react';
 import { updateDocument } from '@/lib/firebase/firestoreService';
+import { deadlineFields, indiaToday } from '@/lib/seo/expiredJobUtils';
 
 type ModalType = 'salary' | 'description' | 'skills' | 'vacancies' | 'deadline' | 'contact' | 'interview' | null;
 
@@ -54,10 +55,12 @@ export default function JobQuickUpdateModals({
   const [interviewTime, setInterviewTime] = useState(currentData.interviewTime || '');
   const [interviewLocation, setInterviewLocation] = useState(currentData.interviewLocation || '');
   const [meetingLink, setMeetingLink] = useState(currentData.meetingLink || '');
+  const [deadlineError, setDeadlineError] = useState('');
 
   // Reset on modal change
   useEffect(() => {
     setSuccess(false);
+    setDeadlineError('');
     setSalaryMin(String(currentData.salaryMin || ''));
     setSalaryMax(String(currentData.salaryMax || ''));
     setIsNegotiable(currentData.isNegotiable || false);
@@ -90,6 +93,18 @@ export default function JobQuickUpdateModals({
     } finally {
       setLoading(false);
     }
+  };
+
+  // Every public deadline field is written together so the expiry cron and the
+  // job page cannot keep reading an older date the employer just replaced.
+  const saveDeadline = () => {
+    const fields = deadlineFields(deadline);
+    if (!fields) {
+      setDeadlineError('Choose today or a future date.');
+      return;
+    }
+    setDeadlineError('');
+    saveUpdate(fields);
   };
 
   const addSkill = () => {
@@ -235,10 +250,11 @@ export default function JobQuickUpdateModals({
               <>
                 <div>
                   <label htmlFor="employer-jobquickupdatemodals-application-deadline" className={labelCls}>Application Deadline</label>
-                  <input id="employer-jobquickupdatemodals-application-deadline" type="date" value={deadline} onChange={e => setDeadline(e.target.value)} className={inputCls}
-                    min={new Date().toISOString().split('T')[0]} />
+                  <input id="employer-jobquickupdatemodals-application-deadline" type="date" value={deadline} onChange={e => { setDeadline(e.target.value); setDeadlineError(''); }} className={inputCls}
+                    min={indiaToday()} />
+                  {deadlineError && <p className="text-xs font-semibold text-red-600 mt-1.5" role="alert">{deadlineError}</p>}
                 </div>
-                <button onClick={() => saveUpdate({ deadline })} disabled={loading}
+                <button onClick={saveDeadline} disabled={loading}
                   className="w-full py-3 rounded-xl text-sm font-semibold text-white flex items-center justify-center gap-2 disabled:opacity-50"
                   style={{ background: '#2563EB' }}>
                   {loading ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} />} Save Deadline

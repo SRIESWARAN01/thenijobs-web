@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { useToast } from '@/contexts/ToastContext';
 import { useDocument, useCollection } from '@/hooks/useFirestore';
-import { updateDocument, deleteDocument, createDocument } from '@/lib/firebase/firestoreService';
+import { updateDocument, deleteDocument, duplicateJobAsDraft } from '@/lib/firebase/firestoreService';
 import { where, orderBy } from 'firebase/firestore';
 import JobShareModal from '@/components/employer/JobShareModal';
 import JobPreviewModal from '@/components/employer/JobPreviewModal';
@@ -19,11 +19,12 @@ import JobPerformanceDashboard from '@/components/employer/JobPerformanceDashboa
 import JobQuickUpdateModals from '@/components/employer/JobQuickUpdateModals';
 import PosterStudioModal from '@/components/employer/poster/PosterStudioModal';
 import { PosterData } from '@/lib/poster/types';
-import { generateJobSlug } from '@/lib/seo/jobSlug';
 import {
   ActionMenu, Button, PageHeader, PageShell, Pill, Stat, StatGrid, Tabs,
   type ActionItem, type Crumb,
 } from '@/components/dashboard';
+import { formatJobDate } from '@/lib/seo/expiredJobUtils';
+import { jobDeadline } from '@/lib/seo/expiredJobUtils';
 
 type JobStatus = 'active' | 'pending' | 'rejected' | 'paused' | 'draft' | 'closed' | 'expired';
 type TabId = 'overview' | 'applications' | 'performance' | 'history';
@@ -40,12 +41,15 @@ const STATUS_STYLES: Record<JobStatus, { bg: string; text: string; label: string
 };
 
 function resolveStatus(job: any): JobStatus {
+  if (job.status === 'draft') return 'draft';
   if (job.status === 'pending') return 'pending';
   if (job.status === 'rejected') return 'rejected';
-  if (job.status === 'active' || (job.isActive === true && !job.status)) return 'active';
   if (job.status === 'paused') return 'paused';
   if (job.status === 'closed') return 'closed';
   if (job.status === 'expired') return 'expired';
+  const deadline = jobDeadline(job);
+  if (deadline && deadline < new Date()) return 'expired';
+  if (job.status === 'active' || (job.isActive === true && !job.status)) return 'active';
   if (job.isActive === false) return 'pending';
   return 'draft';
 }
@@ -111,7 +115,7 @@ export default function CompanyJobDetailManager({ jobId, companyId, basePath, br
       experience: job.experience,
       education: job.education,
       openings: job.openings,
-      deadlineText: job.deadline ? new Date(job.deadline).toLocaleDateString('en-IN') : undefined,
+      deadlineText: job.deadline ? formatJobDate(job.deadline) || undefined : undefined,
       contactPhone: company?.phone || job.contactPhone,
       contactEmail: company?.email || job.contactEmail,
       highlights: job.skills || job.requirements || [],
@@ -160,23 +164,10 @@ export default function CompanyJobDetailManager({ jobId, companyId, basePath, br
     if (!job) return;
     setActionLoading('duplicate');
     try {
-      const { id: _id, createdAt: _ca, viewCount: _vc, applicationsCount: _ac, status: _s, isActive: _ia, ...rest } = job;
-      const newTitle = `${job.title} (Copy)`;
-      const newSlug = generateJobSlug(newTitle, rest.companyName || 'Company', rest.district || rest.location || 'Theni');
-      const newId = await createDocument('jobs', {
-        ...rest,
-        title: newTitle,
-        slug: newSlug,
-        status: 'draft',
-        isActive: false,
-        viewCount: 0,
-        applicationsCount: 0,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      });
+      const newId = await duplicateJobAsDraft(job, companyId);
       onWrite?.('Duplicated job posting', `"${job.title}" duplicated as a new draft`);
       router.push(`${basePath}/${newId}`);
-    } catch (e) { console.error(e); }
+    } catch (e) { console.error(e); toast.error('Failed to duplicate job'); }
     finally { setActionLoading(null); }
   };
 
@@ -343,7 +334,7 @@ export default function CompanyJobDetailManager({ jobId, companyId, basePath, br
                 { label: 'Type', value: job.jobType || 'Full Time', icon: Clock },
                 { label: 'Openings', value: job.openings || '1', icon: Users2 },
                 { label: 'Experience', value: job.experience || '—', icon: Briefcase },
-                { label: 'Deadline', value: job.deadline ? new Date(job.deadline).toLocaleDateString('en-IN') : '—', icon: Calendar },
+                { label: 'Deadline', value: job.deadline ? formatJobDate(job.deadline) || '—' : '—', icon: Calendar },
               ].map(item => {
                 const Icon = item.icon;
                 return (

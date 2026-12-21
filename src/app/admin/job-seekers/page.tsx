@@ -22,6 +22,7 @@ import {
 import { updateDocument, deleteDocument, createNotification } from '@/lib/firebase/firestoreService';
 import { formatDate, toDate, type FirestoreTime } from '@/lib/firestoreTime';
 import { safeExternalUrl } from '@/lib/safeUrl';
+import { ResumeLink } from '@/components/seeker/ResumeLink';
 import { sanitizeWhatsAppPhone, THENI_TALUKS } from '@/lib/constants';
 
 interface UserDoc {
@@ -529,14 +530,12 @@ export default function AdminJobSeekersPage() {
       align: 'center',
       render: (c) =>
         c.resumeUrl ? (
-          <a
-            href={safeExternalUrl(c.resumeUrl)}
-            target="_blank"
-            rel="noreferrer"
+           <ResumeLink
+             url={c.resumeUrl}
             className="inline-flex items-center gap-1 rounded-xl border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-bold text-blue-700 hover:bg-blue-100 transition-colors"
           >
             <FileText size={12} /> PDF
-          </a>
+           </ResumeLink>
         ) : (
           <span className="text-xs text-slate-400 font-medium">None</span>
         ),
@@ -799,14 +798,12 @@ export default function AdminJobSeekersPage() {
               )}
 
               {selectedCandidate.resumeUrl ? (
-                <a
-                  href={safeExternalUrl(selectedCandidate.resumeUrl)}
-                  target="_blank"
-                  rel="noreferrer"
+                 <ResumeLink
+                   url={selectedCandidate.resumeUrl}
                   className="py-2.5 px-3 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm transition-all"
                 >
                   <FileText size={13} /> Resume PDF
-                </a>
+                 </ResumeLink>
               ) : (
                 <span className="py-2.5 px-3 rounded-2xl bg-gray-50 text-slate-400 text-xs font-medium text-center border border-gray-200">
                   No Resume

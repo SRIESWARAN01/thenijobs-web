@@ -150,27 +150,11 @@ describe('THENIJOBS — Complete Signup JSON Response & Role Selection Hardening
 
   // ── 3. Role Assignment & Profile Invariants ─────────────────────────────────
   describe('3. Role assignment & Firestore security rule compatibility', () => {
-    test('AuthContext job_seeker fallback conforms strictly to firestore.rules rule 217', () => {
-      const authPath = path.join(projectRoot, 'src', 'contexts', 'AuthContext.tsx');
-      const content = fs.readFileSync(authPath, 'utf8');
-
-      // Crucial security invariant: rule 217 in firestore.rules denies client writes where approvalStatus == 'approved'
-      // Job seekers must NOT have approvalStatus set to approved by client
-      assert.ok(
-        content.includes('Job seekers are active immediately by role without requiring approvalStatus') ||
-        content.includes("fallbackDoc.accountStatus = 'active'"),
-        'AuthContext must document that job seekers do not set approvalStatus: approved'
-      );
-
-      // Verify business owner sets pending approval
-      assert.ok(
-        content.includes("fallbackDoc.approvalStatus = 'pending'"),
-        'Business owners must be initialized with pending approval'
-      );
-      assert.ok(
-        content.includes("fallbackDoc.accountStatus = 'pending_approval'"),
-        'Business owners must be initialized with pending_approval accountStatus'
-      );
+    test('Role provisioning initializes business accounts pending approval and seekers active', () => {
+      const routePath = path.join(projectRoot, 'src/app/api/auth/select-role/route.ts');
+      const content = fs.readFileSync(routePath, 'utf8');
+      assert.match(content, /accountStatus: isBusiness \? 'pending_approval' : 'active'/);
+      assert.match(content, /isBusiness && \{ approvalStatus: 'pending'[\s\S]*canPostJobs: false/);
     });
 
     test('API route select-role prohibits self-escalation to admin or super_admin', () => {
@@ -178,12 +162,12 @@ describe('THENIJOBS — Complete Signup JSON Response & Role Selection Hardening
       const content = fs.readFileSync(routePath, 'utf8');
 
       assert.ok(
-        content.includes("role === 'admin'") || content.includes("role === 'super_admin'"),
+        content.includes("role !== 'job_seeker' && role !== 'business_owner'"),
         'select-role route must reject escalation to admin roles'
       );
       assert.ok(
-        content.includes('403'),
-        'select-role route must respond with 403 Forbidden on illegal role requests'
+        content.includes('Invalid sign-in provider or account type'),
+        'select-role route must reject illegal role requests'
       );
     });
 
@@ -192,7 +176,7 @@ describe('THENIJOBS — Complete Signup JSON Response & Role Selection Hardening
       const content = fs.readFileSync(routePath, 'utf8');
 
       assert.ok(
-        content.includes("seekerProfiles") && content.includes("role === 'job_seeker'"),
+        content.includes("seekerProfiles") && content.includes("!isBusiness && !seekerProfileExists"),
         'select-role route must provision seekerProfiles doc for job seekers'
       );
     });

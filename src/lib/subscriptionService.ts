@@ -8,7 +8,7 @@ import {
   getDoc,
 } from 'firebase/firestore';
 import type { Company, User, AccountStatus, WebsiteStatus, PaymentStatus } from '@/lib/types';
-import { SITE_CONTACT } from '@/lib/constants';
+import { FREE_TRIAL_NAME, SITE_CONTACT } from '@/lib/constants';
 
 export interface SubscriptionState {
   isPendingApproval: boolean;
@@ -398,7 +398,7 @@ export function generateWhatsAppReminderUrl(
 
   const text = `Hello ${companyName},
 
-Your THENIJOBS 7-day free trial has ended and we have not received your subscription payment.
+Your THENIJOBS ${FREE_TRIAL_NAME} has ended.
 
 Status: 🚫 Trial Expired — Upgrade Required
 
@@ -413,13 +413,13 @@ To continue using THENIJOBS services including:
 • Business Profile
 • Employer Dashboard
 
-please choose and activate any paid plan (Basic ₹999/yr, Standard ₹1,800/yr, Premium ₹3,500/yr, or Enterprise ₹5,000/yr).
+please review the current plans and prices on THENIJOBS.
 
 Payment Link: ${payLink}
 
 Need help or want to pay via UPI / Bank transfer? Reply directly to this WhatsApp message or call +91 93605 19460.
 
-After successful payment, your account and services can be reactivated immediately.
+Activation requires verified payment and an approved business account.
 
 Thank you,
 THENIJOBS Team`;
@@ -443,7 +443,7 @@ export function generateAdminWhatsAppContactUrl(
 Business Name: "${companyName}"${contactInfo}
 Status: 🚫 Trial Expired — Upgrade Required${planInfo}
 
-My 7-day free trial has expired and my employer services are currently suspended.
+My ${FREE_TRIAL_NAME} has expired and my employer services are currently suspended.
 
 I want to upgrade to a paid subscription plan. Please assist me with payment and instant account activation.
 
@@ -468,7 +468,7 @@ export function generateAdminWhatsAppEnquiryUrl(params: {
   const email = params.company?.email || params.user?.email || '—';
   const location = params.company?.district || params.company?.address || 'Theni District';
   const feature = params.featureName || 'Job Posting & Company Website';
-  const status = params.status || 'Pending Admin Approval (7-Day Free Trial)';
+  const status = params.status || `Pending Admin Approval (${FREE_TRIAL_NAME})`;
 
   const text = [
     'Hello THENIJOBS Admin,',

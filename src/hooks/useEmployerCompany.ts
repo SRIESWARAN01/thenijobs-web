@@ -10,11 +10,24 @@ import {
   query,
   where,
   getDocs,
-  setDoc,
 } from 'firebase/firestore';
-import type { CompanyEntity } from '@/lib/company/companyResolver';
+import type { VerificationStatus } from '@/lib/types';
 
-export type { CompanyEntity };
+export interface CompanyEntity {
+  id: string;
+  name?: string;
+  slug?: string;
+  category?: string;
+  district?: string;
+  phone?: string;
+  email?: string;
+  ownerId?: string;
+  ownerEmail?: string;
+  verificationStatus?: VerificationStatus;
+  isActive?: boolean;
+  isVerified?: boolean;
+  [key: string]: any;
+}
 
 export function useEmployerCompany() {
   const { user } = useAuth();
@@ -42,19 +55,10 @@ export function useEmployerCompany() {
         (snap) => {
           if (isCancelled) return;
           if (snap.exists()) {
-            const compData = { id: snap.id, ...snap.data() } as CompanyEntity;
+            const compData = { ...snap.data(), id: snap.id } as CompanyEntity;
             setCompany(compData);
             setLoading(false);
 
-            // Self-heal: If user doc is missing companyId, link it
-            if ((user as any)?.companyId !== compId) {
-              setDoc(doc(db, 'users', user.uid), { companyId: compId }, { merge: true }).catch(() => {});
-            }
-
-            // Self-heal: If company ownerId was guest or unassigned, claim it
-            if (!compData.ownerId || compData.ownerId.startsWith('guest_')) {
-              setDoc(doc(db, 'companies', compId), { ownerId: user.uid }, { merge: true }).catch(() => {});
-            }
           } else {
             // Document missing, run fallback query
             fallbackQuery();
@@ -80,21 +84,7 @@ export function useEmployerCompany() {
           return;
         }
 
-        // Priority 3: Query by ownerEmail
-        if (user.email) {
-          const qEmail = query(
-            collection(db, 'companies'),
-            where('ownerEmail', '==', user.email.toLowerCase().trim()),
-          );
-          const snapEmail = await getDocs(qEmail);
-          if (!snapEmail.empty && !isCancelled) {
-            const foundDoc = snapEmail.docs[0];
-            unsubPrimary = listenToDoc(foundDoc.id);
-            return;
-          }
-        }
-
-        // Priority 4: Query by employeeIds array containing user.uid
+        // A staff assignment comes from the company document.
         const qEmployee = query(
           collection(db, 'companies'),
           where('employeeIds', 'array-contains', user.uid),
@@ -130,7 +120,7 @@ export function useEmployerCompany() {
       isCancelled = true;
       if (unsubPrimary) unsubPrimary();
     };
-  }, [user?.uid, userCompanyId, user?.email]);
+  }, [user?.uid, userCompanyId]);
 
   useEffect(() => {
     const unsub = resolveAndListen();

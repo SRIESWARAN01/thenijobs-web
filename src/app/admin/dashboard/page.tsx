@@ -153,7 +153,7 @@ export default function AdminDashboard() {
 
   const handleApproveCompany = async (id: string) => {
     setActionLoading(p => ({ ...p, [id]: true }));
-    try { await approveCompany(id, user?.uid || ''); }
+    try { await approveCompany(id); }
     catch (err) { console.error(err); }
     finally { setActionLoading(p => ({ ...p, [id]: false })); }
   };
@@ -169,7 +169,7 @@ export default function AdminDashboard() {
 
   const handleApproveJob = async (id: string) => {
     setActionLoading(p => ({ ...p, [id]: true }));
-    try { await approveJob(id, user?.uid || ''); }
+    try { await approveJob(id); }
     catch (err) { console.error(err); }
     finally { setActionLoading(p => ({ ...p, [id]: false })); }
   };
@@ -178,7 +178,7 @@ export default function AdminDashboard() {
     const reason = window.prompt('Enter rejection reason:');
     if (!reason) return;
     setActionLoading(p => ({ ...p, [id]: true }));
-    try { await rejectJob(id, user?.uid || '', reason); }
+    try { await rejectJob(id, reason); }
     catch (err) { console.error(err); }
     finally { setActionLoading(p => ({ ...p, [id]: false })); }
   };

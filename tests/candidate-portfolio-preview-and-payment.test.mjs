@@ -25,8 +25,10 @@ test('THENIJOBS — Candidate Portfolio & Live Device Preview Test Suite', async
     const routePath = path.resolve('src/app/api/payment/seeker-public-profile/create-order/route.ts');
     assert.ok(fs.existsSync(routePath), 'create-order route must exist');
     const content = fs.readFileSync(routePath, 'utf8');
-    assert.match(content, /SEEKER_PUBLIC_PROFILE_FEE_INR/, 'create-order must import and use SEEKER_PUBLIC_PROFILE_FEE_INR');
-    assert.match(content, /amount \* 100/, 'Paise calculation must multiply amount by 100');
+    const settlement = fs.readFileSync(path.resolve('src/lib/firebase/paymentAdminService.ts'), 'utf8');
+    assert.match(content, /startCheckout\(request, 'seeker-public-profile'\)/);
+    assert.match(settlement, /purpose === 'seeker-public-profile' \? SEEKER_PUBLIC_PROFILE_FEE_INR/);
+    assert.match(settlement, /amount \* 100/, 'Paise calculation must multiply amount by 100');
   });
 
   await t.test('3. Verification route implements HMAC signature check and database activation', () => {
@@ -34,13 +36,13 @@ test('THENIJOBS — Candidate Portfolio & Live Device Preview Test Suite', async
     assert.ok(fs.existsSync(verifyRoutePath), 'verify route must exist');
     const content = fs.readFileSync(verifyRoutePath, 'utf8');
 
-    assert.match(content, /verifyRazorpaySignature/, 'Route must invoke verifyRazorpaySignature');
-    assert.match(content, /seekerProfiles/, 'Route must update seekerProfiles');
-    assert.match(content, /isPortfolioPublic:\s*true/, 'Route must set isPortfolioPublic to true');
-    assert.match(content, /publicProfilePaidUntil/, 'Route must set publicProfilePaidUntil');
-    assert.match(content, /portfolioSites/, 'Route must activate portfolioSites');
-    assert.match(content, /status:\s*'published'/, 'Route must set status to published');
-    assert.match(content, /payments/, 'Route must record transaction in payments collection');
+    const handlers = fs.readFileSync(path.resolve('src/lib/api/paymentRoutes.ts'), 'utf8');
+    const settlement = fs.readFileSync(path.resolve('src/lib/firebase/paymentAdminService.ts'), 'utf8');
+    assert.match(content, /confirmCheckout\(request, 'seeker-public-profile'\)/);
+    assert.match(handlers, /verifyRazorpaySignature\(orderId, paymentId, signature\)/);
+    assert.match(settlement, /db\.runTransaction/);
+    assert.match(settlement, /isPortfolioPublic:\s*true,\s*publicProfilePaidUntil:/);
+    assert.match(settlement, /transaction\.set\(paymentRef, payment/);
   });
 
   await t.test('4. Exactly 4 unique seeker templates are registered and supported', () => {

@@ -11,7 +11,7 @@ import { SITE_CONTACT } from '@/lib/constants';
 
 export const metadata: Metadata = {
   title: 'Contact Us | THENIJOBS — Customer Support & Business Enquiries',
-  description: 'Get in touch with THENIJOBS team for job postings, recruitment assistance, and business directory support in Theni. Call +91 93605 19460 or +91 70948 26886.',
+  description: 'Get in touch with THENIJOBS team for job postings, recruitment assistance, and business directory support in Theni. Call +91 93605 19460 or +91 70948 26586.',
   alternates: { canonical: '/contact' },
 };
 

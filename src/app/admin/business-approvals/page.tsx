@@ -351,7 +351,7 @@ export default function BusinessApprovalsPage() {
     setActionLoading(approvingUser.uid);
 
     try {
-      await approveBusinessOwner(approvingUser.uid, adminId);
+      await approveBusinessOwner(approvingUser.uid);
       toast.success(`Approved business owner "${approvingUser.fullName || approvingUser.displayName || approvingUser.email}"! Dashboard access unlocked.`);
       setApprovingUser(null);
       if (detailsUser?.uid === approvingUser.uid) {

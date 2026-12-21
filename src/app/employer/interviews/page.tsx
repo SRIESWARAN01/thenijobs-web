@@ -67,6 +67,7 @@ export default function InterviewsPage() {
 
       await createNotification({
         userId: seekerId,
+        interviewId,
         type: 'interview',
         title: `Interview update: ${status}`,
         message: `Your interview for "${jobTitle}" has been marked as ${status}.`,
@@ -87,6 +88,7 @@ export default function InterviewsPage() {
     try {
       await createNotification({
         userId: seekerId,
+        interviewId,
         type: 'interview',
         title: 'Interview reminder',
         message: `Friendly reminder of your interview for "${jobTitle}" scheduled on ${date} at ${time}.`,

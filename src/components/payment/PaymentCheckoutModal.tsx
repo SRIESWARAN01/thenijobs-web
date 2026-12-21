@@ -9,9 +9,10 @@ import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/contexts/ToastContext';
 import { SITE_CONTACT } from '@/lib/constants';
 import { getReceiptGrowthSlogan } from '@/lib/branding/slogans';
-import { generatePaymentReceiptPDF, ReceiptData } from '@/lib/pdf/receiptGenerator';
-import { getDeterministicBillingSlogan } from '@/lib/billing/sloganLibrary';
+import type { ReceiptData } from '@/lib/pdf/receiptGenerator';
 import { safeParseResponse } from '@/lib/api/safeResponse';
+import { sessionHeaders } from '@/lib/api/sessionHeaders';
+import { loadRazorpayScript } from '@/lib/razorpayCheckout';
 
 export interface PlanDetails {
   name: string;
@@ -37,19 +38,12 @@ interface PaymentCheckoutModalProps {
   onSuccess?: () => void;
 }
 
-// Dynamically load Razorpay SDK
-function loadRazorpayScript(): Promise<boolean> {
-  return new Promise((resolve) => {
-    if (typeof window === 'undefined') return resolve(false);
-    if ((window as any).Razorpay) return resolve(true);
-
-    const script = document.createElement('script');
-    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-    script.async = true;
-    script.onload = () => resolve(true);
-    script.onerror = () => resolve(false);
-    document.body.appendChild(script);
-  });
+interface PaymentConfirmation {
+  success?: boolean;
+  status?: string;
+  receiptData?: ReceiptData;
+  activationStatus?: string;
+  error?: string;
 }
 
 export default function PaymentCheckoutModal({
@@ -58,16 +52,13 @@ export default function PaymentCheckoutModal({
   plan,
   companyId,
   companyName,
-  companyAddress,
-  companyPhone,
-  companyGst,
-  company,
   onSuccess,
 }: PaymentCheckoutModalProps) {
   const { user } = useAuth();
   const toast = useToast();
   const receiptRef = useRef<HTMLDivElement>(null);
   const autoDownloadedRef = useRef<string | null | undefined>(null);
+  const submitting = useRef(false);
 
   const [loading, setLoading] = useState(false);
   const [paymentState, setPaymentState] = useState<'ready' | 'processing' | 'reconciling' | 'reconciling_manual' | 'success' | 'failed'>('ready');
@@ -75,6 +66,8 @@ export default function PaymentCheckoutModal({
   const [transactionDetails, setTransactionDetails] = useState<ReceiptData | null>(null);
   const [pendingIdentifiers, setPendingIdentifiers] = useState<{ orderId: string; paymentId: string } | null>(null);
   const [reconcileAttemptCount, setReconcileAttemptCount] = useState(0);
+  const [activationStatus, setActivationStatus] = useState('');
+  const planPeriod = ['seeker_pro', 'seeker-premium'].includes(plan.slug) ? '3 months' : '1 year';
 
   useEffect(() => {
     if (isOpen) {
@@ -86,7 +79,7 @@ export default function PaymentCheckoutModal({
       autoDownloadedRef.current = null;
       loadRazorpayScript();
     }
-  }, [isOpen, plan]);
+  }, [isOpen, plan.slug, companyId]);
 
   /**
    * Automatic Receipt Download:
@@ -97,7 +90,7 @@ export default function PaymentCheckoutModal({
     if (paymentState === 'success' && transactionDetails && autoDownloadedRef.current !== transactionDetails.paymentId) {
       autoDownloadedRef.current = transactionDetails.paymentId;
       // Trigger automatic PDF generation and browser download
-      generatePaymentReceiptPDF(transactionDetails)
+      import('@/lib/pdf/receiptGenerator').then(({ generatePaymentReceiptPDF }) => generatePaymentReceiptPDF(transactionDetails))
         .then((pdf) => {
           pdf.save(`THENIJOBS_Receipt_${transactionDetails.receiptNo}.pdf`);
           toast.success('🎉 Official Receipt Downloaded Automatically!');
@@ -110,6 +103,16 @@ export default function PaymentCheckoutModal({
 
   if (!isOpen) return null;
 
+  const showReceipt = (data: PaymentConfirmation): boolean => {
+    if (!data.success || !data.receiptData) return false;
+    setTransactionDetails(data.receiptData);
+    setActivationStatus(data.activationStatus || 'active');
+    setPaymentState('success');
+    toast.success('Payment confirmed', data.activationStatus === 'active' ? 'Your subscription was updated.' : 'Activation is awaiting review.');
+    onSuccess?.();
+    return true;
+  };
+
   /**
    * Auto-polls the reconciliation endpoint when server-side database synchronization is in-flight.
    */
@@ -121,41 +124,26 @@ export default function PaymentCheckoutModal({
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       setReconcileAttemptCount(attempt);
       try {
-        const res = await fetch(`/api/payment/reconcile?orderId=${encodeURIComponent(orderId)}&paymentId=${encodeURIComponent(paymentId)}`, {
-          cache: 'no-store'
+        const res = await fetch('/api/payment/reconcile', {
+          method: 'POST',
+          cache: 'no-store',
+          headers: await sessionHeaders(),
+          body: JSON.stringify({ orderId, paymentId }),
+          signal: AbortSignal.timeout(12_000),
         });
-
-        const parsed = await safeParseResponse<any>(res);
-        if (parsed.ok && parsed.data) {
-          const data = parsed.data;
-          if (data.isPaid && (data.receiptData || data.payment)) {
-            const resolvedReceipt: ReceiptData = data.receiptData || {
-              receiptNo: `THENI-REC-${paymentId.replace(/[^a-zA-Z0-9]/g, '').slice(-6).toUpperCase()}`,
-              paymentId,
-              orderId,
-              amount: plan.price,
-              planName: plan.name,
-              planSlug: plan.slug,
-              date: new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
-              startDate: new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }),
-              expiryDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }),
-              billedTo: companyName || company?.name || user?.displayName || 'Business Owner',
-              address: companyAddress || 'Theni District, Tamil Nadu',
-              phone: companyPhone || (user as any)?.phone || '',
-              email: user?.email || '',
-              gst: companyGst || '',
-              paymentMethod: 'Razorpay 256-Bit SSL (UPI / Cards)',
-              status: 'PAID / ACTIVE',
-            };
-
-            setTransactionDetails(resolvedReceipt);
-            setPaymentState('success');
-            toast.success('🎉 Payment Confirmed!', `${plan.name} subscription has been confirmed and activated.`);
-            onSuccess?.();
-            setLoading(false);
-            return true;
-          }
+        const parsed = await safeParseResponse<PaymentConfirmation>(res);
+        if (parsed.ok && parsed.data && showReceipt(parsed.data)) {
+          setLoading(false);
+          return true;
         }
+        if (parsed.data?.status === 'failed') {
+          setErrorMessage(parsed.error || 'The gateway reported that payment failed.');
+          setPendingIdentifiers(null);
+          setPaymentState('failed');
+          setLoading(false);
+          return false;
+        }
+        if ([401, 403, 404, 409].includes(res.status)) break;
       } catch (pollErr) {
         console.warn(`[Payment Modal] Reconcile poll attempt ${attempt} warning:`, pollErr);
       }
@@ -171,55 +159,51 @@ export default function PaymentCheckoutModal({
   };
 
   const handleLaunchRazorpay = async () => {
+    if (submitting.current || loading) return;
     if (!user) {
       toast.warning('Please login to activate your subscription.');
       return;
     }
 
+    submitting.current = true;
     setLoading(true);
     setPaymentState('processing');
     setErrorMessage('');
 
     try {
-      // 1. Create secure order on backend
+      if (!await loadRazorpayScript()) throw new Error('The Razorpay checkout window could not be loaded.');
       const orderRes = await fetch('/api/payment/create-order', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await sessionHeaders(),
         body: JSON.stringify({
           planSlug: plan.slug,
-          planName: plan.name,
           amount: plan.price,
           companyId: companyId || '',
-          userId: user?.uid || '',
-          role: (user as any)?.role || 'employer',
         }),
+        signal: AbortSignal.timeout(15_000),
       });
 
-      const parsedOrder = await safeParseResponse<{ success?: boolean; error?: string; key?: string; orderId?: string }>(orderRes);
+      const parsedOrder = await safeParseResponse<{ success?: boolean; error?: string; key: string; orderId: string; amountPaise: number; currency: string }>(orderRes);
       const orderData = parsedOrder.data;
       if (!parsedOrder.ok || !orderData?.success || !orderData.orderId) {
         throw new Error(orderData?.error || parsedOrder.error || 'Failed to initiate payment order with gateway.');
       }
       const orderId = orderData.orderId;
 
-      // Check if Razorpay script is loaded
-      const isScriptLoaded = await loadRazorpayScript();
-      const razorpayKey = orderData.key || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || '';
-
-      // 2. Initialize Direct Razorpay Checkout Modal
-      if (isScriptLoaded && (window as any).Razorpay) {
+      if ((window as any).Razorpay) {
+        let confirmationStarted = false;
         const options = {
-          key: razorpayKey,
-          amount: Math.round(plan.price * 100),
-          currency: 'INR',
+          key: orderData.key,
+          amount: orderData.amountPaise,
+          currency: orderData.currency,
           name: 'THENIJOBS',
-          description: `${plan.name} Annual Subscription (1 Year)`,
+          description: `${plan.name} subscription (${planPeriod})`,
           image: '/logo.png',
           order_id: orderData.orderId,
           prefill: {
             name: user.displayName || companyName || 'THENIJOBS Customer',
             email: user.email || '',
-            contact: (user as any).phoneNumber || (user as any).phone || '9360519460',
+            contact: user.phone || '',
           },
           theme: {
             color: '#2563EB',
@@ -227,19 +211,18 @@ export default function PaymentCheckoutModal({
           },
           modal: {
             ondismiss: function () {
+              if (confirmationStarted) return;
+              submitting.current = false;
               setLoading(false);
-              // Only report cancelled if we didn't already capture/proceed to verify
-              setPaymentState((current) => {
-                if (current === 'processing') {
-                  setErrorMessage('Payment window was closed before completion. No funds were debited.');
-                  return 'failed';
-                }
-                return current;
-              });
+              setErrorMessage('Checkout was closed. If money was debited, contact support before retrying.');
+              setPaymentState('failed');
             },
           },
           handler: async function (response: any) {
+            if (confirmationStarted) return;
+            confirmationStarted = true;
             if (!response?.razorpay_payment_id) {
+              submitting.current = false;
               setLoading(false);
               setPaymentState('failed');
               setErrorMessage(
@@ -253,7 +236,7 @@ export default function PaymentCheckoutModal({
               paymentId: response.razorpay_payment_id,
             });
 
-            await handleVerifyPayment(
+          await handleVerifyPayment(
               orderId,
               response.razorpay_payment_id,
               response.razorpay_signature || '',
@@ -263,20 +246,15 @@ export default function PaymentCheckoutModal({
 
         const rzp = new (window as any).Razorpay(options);
         rzp.on('payment.failed', function (response: any) {
-          setLoading(false);
-          setPaymentState('failed');
-          setErrorMessage(response.error?.description || 'Payment transaction was declined by bank/UPI.');
+          if (!confirmationStarted) setErrorMessage(response.error?.description || 'The bank declined the payment.');
         });
         rzp.open();
       } else {
-        setLoading(false);
-        setPaymentState('failed');
-        setErrorMessage(
-          'The secure payment window could not be opened. This is usually caused by an ad blocker or network restriction. Please disable it or try another network — no money has been debited.',
-        );
+        throw new Error('The secure payment window could not be opened.');
       }
     } catch (err: any) {
       console.error('Payment checkout error:', err);
+      submitting.current = false;
       setLoading(false);
       setPaymentState('failed');
       const rawMsg = err.message || '';
@@ -294,107 +272,26 @@ export default function PaymentCheckoutModal({
 
       const verifyRes = await fetch('/api/payment/verify', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          orderId,
-          paymentId,
-          signature,
-          planSlug: plan.slug,
-          planName: plan.name,
-          amount: plan.price,
-          companyId: companyId || '',
-          companyName: companyName || company?.name || user?.displayName || 'Business',
-          companyAddress: companyAddress || (company?.district ? `${company.district}, Tamil Nadu` : undefined),
-          companyPhone: companyPhone || (user as any)?.phone || '',
-          companyGst: companyGst || company?.gstNumber || '',
-          userId: user?.uid || '',
-          userName: user?.displayName || user?.email || 'Customer',
-          userEmail: user?.email || '',
-          userPhone: (user as any)?.phoneNumber || (user as any)?.phone || companyPhone || '',
-          paymentMethod: 'RAZORPAY_SECURE',
-          status: 'success',
-        }),
+        headers: await sessionHeaders(),
+        body: JSON.stringify({ orderId, paymentId, signature }),
+        signal: AbortSignal.timeout(12_000),
       });
 
-      const parsedVerify = await safeParseResponse<any>(verifyRes);
+      const parsedVerify = await safeParseResponse<PaymentConfirmation>(verifyRes);
       const verifyData = parsedVerify.data;
-
-      // If server verified Razorpay but is synchronizing records asynchronously
-      if (verifyRes.status === 202 || verifyData?.pendingReconciliation) {
-        await pollReconciliation(orderId, paymentId);
+      if (parsedVerify.ok && verifyData && showReceipt(verifyData)) return;
+      if (verifyData?.status === 'failed') {
+        setErrorMessage(parsedVerify.error || 'The gateway reported that payment failed.');
+        setPendingIdentifiers(null);
+        setPaymentState('failed');
         return;
       }
-
-      if (!parsedVerify.ok || !verifyData?.success) {
-        const rawErr = verifyData?.error || parsedVerify.error || '';
-        const userFacingErr = rawErr.includes('Server returned empty response') || rawErr.includes('HTTP 500')
-          ? 'Payment verification was temporarily interrupted by server. If money was debited, do not pay again — click Recheck Status or contact support.'
-          : rawErr || 'Payment verification failed at backend.';
-        throw new Error(userFacingErr);
-      }
-
-      // If server returned pre-formatted receiptData, use it directly!
-      if (verifyData.receiptData) {
-        setTransactionDetails(verifyData.receiptData);
-      } else {
-        const now = new Date();
-        const exp = new Date();
-        if (plan.slug === 'seeker_pro' || plan.slug === 'seeker-premium') {
-          exp.setMonth(now.getMonth() + 3);
-        } else {
-          exp.setFullYear(now.getFullYear() + 1);
-        }
-
-        const formattedStartDate = now.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
-        const formattedEndDate = exp.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
-        const formattedDateTime = now.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-
-        const resolvedAddress = companyAddress || company?.address 
-          ? `${company?.address || companyAddress}${company?.district ? ', ' + company.district : ''}, Tamil Nadu`
-          : (company?.district ? `${company.district}, Tamil Nadu` : 'Theni District, Tamil Nadu');
-
-        const assignedSlogan = verifyData?.slogan || getDeterministicBillingSlogan(orderId);
-
-        const receiptObj: ReceiptData = {
-          receiptNo: verifyData.receiptNo || `THENI-REC-${paymentId.replace(/[^a-zA-Z0-9]/g, '').slice(-6).toUpperCase()}`,
-          paymentId: verifyData.paymentId || paymentId,
-          orderId,
-          amount: plan.price,
-          planName: plan.name,
-          planSlug: plan.slug,
-          date: formattedDateTime,
-          startDate: formattedStartDate,
-          expiryDate: formattedEndDate,
-          billedTo: companyName || company?.name || user?.displayName || 'Business Owner',
-          address: resolvedAddress,
-          phone: companyPhone || company?.phone || (user as any)?.phone || '',
-          gst: companyGst || company?.gstNumber || '',
-          email: user?.email || company?.email || '',
-          paymentMethod: 'Razorpay (UPI / NetBanking / Cards)',
-          status: 'PAID / ACTIVE',
-          sloganId: assignedSlogan?.sloganId || assignedSlogan?.id,
-          sloganText: assignedSlogan?.sloganText || assignedSlogan?.text,
-          sloganLanguage: assignedSlogan?.sloganLanguage || assignedSlogan?.language,
-          sloganCycle: assignedSlogan?.sloganCycle || assignedSlogan?.cycle || 1,
-        };
-
-        setTransactionDetails(receiptObj);
-      }
-
-      setPaymentState('success');
-      toast.success('🎉 Subscription Activated!', `${plan.name} plan is active.`);
-      onSuccess?.();
-    } catch (err: any) {
+      await pollReconciliation(orderId, paymentId);
+    } catch (err) {
       console.error('Verification error:', err);
-      // If paymentId was received, try polling reconcile before failing!
-      if (paymentId && orderId) {
-        console.log('[Payment Modal] Network/verification error with paymentId present. Polling reconciliation...');
-        await pollReconciliation(orderId, paymentId);
-        return;
-      }
-      setPaymentState('failed');
-      setErrorMessage(err.message || 'Failed to verify transaction. Please contact support with payment reference.');
+      await pollReconciliation(orderId, paymentId);
     } finally {
+      submitting.current = false;
       setLoading(false);
     }
   };
@@ -402,9 +299,13 @@ export default function PaymentCheckoutModal({
   /** Direct Vector jsPDF Invoice Generator (100% Reliable across all mobile & desktop browsers) */
   const generateVectorReceiptPDF = async () => {
     if (!transactionDetails) return;
-    const pdf = await generatePaymentReceiptPDF(transactionDetails);
-    pdf.save(`THENIJOBS_Receipt_${transactionDetails.receiptNo}.pdf`);
-    toast.success('🎉 Official Receipt PDF Downloaded Successfully!');
+    try {
+      const { generatePaymentReceiptPDF } = await import('@/lib/pdf/receiptGenerator');
+      const pdf = await generatePaymentReceiptPDF(transactionDetails);
+      pdf.save(`THENIJOBS_Receipt_${transactionDetails.receiptNo}.pdf`);
+    } catch {
+      toast.error('Could not download the receipt. Please try again.');
+    }
   };
 
   /** Multi-Layer PDF Download */
@@ -413,8 +314,11 @@ export default function PaymentCheckoutModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75 backdrop-blur-xs font-outfit" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75 backdrop-blur-xs font-outfit" onClick={loading ? undefined : onClose}>
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Subscription checkout"
         className="bg-white rounded-3xl w-full max-w-lg overflow-hidden shadow-2xl border border-gray-200 animate-fade-in max-h-[92vh] flex flex-col"
         onClick={e => e.stopPropagation()}
       >
@@ -430,6 +334,8 @@ export default function PaymentCheckoutModal({
           </div>
           <button
             onClick={onClose}
+            disabled={loading}
+            aria-label="Close checkout"
             className="p-1.5 rounded-xl text-gray-400 hover:text-gray-700 hover:bg-gray-200 transition-colors cursor-pointer"
           >
             <X size={18} />
@@ -445,12 +351,12 @@ export default function PaymentCheckoutModal({
               <div className="p-5 rounded-3xl bg-gradient-to-br from-blue-50 via-indigo-50/40 to-white border-2 border-blue-200 space-y-3 shadow-xs">
                 <div className="flex items-start justify-between">
                   <div>
-                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-blue-700">Selected Annual Subscription</span>
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-blue-700">Selected Subscription</span>
                     <h3 className="text-2xl font-black text-gray-900 leading-tight">{plan.name}</h3>
                   </div>
                   <div className="text-right">
                     <span className="text-2xl font-black text-blue-700">₹{plan.price.toLocaleString('en-IN')}</span>
-                    <span className="text-xs text-gray-500 font-semibold block">/ 1 Full Year</span>
+                    <span className="text-xs text-gray-500 font-semibold block">/ {planPeriod}</span>
                   </div>
                 </div>
 
@@ -509,7 +415,7 @@ export default function PaymentCheckoutModal({
               <div>
                 <h3 className="text-base font-bold text-gray-900">Connecting to Razorpay Secure Gateway...</h3>
                 <p className="text-xs text-gray-500 mt-1 max-w-sm mx-auto">
-                  Please complete the payment on the Razorpay screen. Your subscription and official tax invoice will automatically activate once confirmed.
+                  Complete payment in Razorpay. Your receipt is available once payment is confirmed.
                 </p>
               </div>
             </div>
@@ -522,9 +428,9 @@ export default function PaymentCheckoutModal({
                 <Loader2 size={32} className="animate-spin text-blue-600" />
               </div>
               <div>
-                <h3 className="text-base font-bold text-gray-900">Payment Received! Confirming with Database...</h3>
+                 <h3 className="text-base font-bold text-gray-900">Checking Payment Status…</h3>
                 <p className="text-xs text-gray-600 mt-1 max-w-sm mx-auto">
-                  Your payment was verified by Razorpay. Synchronizing your subscription and generating your receipt...
+                   Waiting for payment confirmation. This may take a moment.
                   {reconcileAttemptCount > 0 && ` (Attempt ${reconcileAttemptCount}/6)`}
                 </p>
               </div>
@@ -543,7 +449,7 @@ export default function PaymentCheckoutModal({
               )}
 
               <p className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-3 py-2 rounded-xl max-w-md mx-auto">
-                ⚠️ Please do NOT close this window or pay again. Your funds have been authorized and your account is being updated.
+                 If money was debited, do not pay again while confirmation is pending.
               </p>
             </div>
           )}
@@ -557,8 +463,7 @@ export default function PaymentCheckoutModal({
               <div>
                 <h3 className="text-base font-bold text-blue-950">Payment Confirmation In Progress</h3>
                 <p className="text-xs text-blue-900 mt-1 max-w-sm mx-auto">
-                  Razorpay authorized your payment, but database confirmation is taking a few extra moments. 
-                  <strong> If money was debited, do not pay again.</strong>
+                   We could not confirm the payment yet. <strong>If money was debited, do not pay again.</strong>
                 </p>
               </div>
 
@@ -585,7 +490,7 @@ export default function PaymentCheckoutModal({
                 </button>
                 <a
                   href={`https://wa.me/${SITE_CONTACT.whatsapp}?text=${encodeURIComponent(
-                    `Hello THENIJOBS Support, my payment of ₹${plan.price} was authorized (Order ID: ${pendingIdentifiers?.orderId}, Payment ID: ${pendingIdentifiers?.paymentId}), please help confirm my subscription.`
+                     `Hello THENIJOBS Support, please check my payment (Order ID: ${pendingIdentifiers?.orderId}, Payment ID: ${pendingIdentifiers?.paymentId}).`
                   )}`}
                   target="_blank"
                   rel="noopener noreferrer"
@@ -611,7 +516,7 @@ export default function PaymentCheckoutModal({
                   {errorMessage || (
                     pendingIdentifiers?.paymentId
                       ? 'The payment could not be confirmed immediately. If money was debited, quote your order ID and payment ID to support — do not pay again.'
-                      : 'Payment was not completed. Subscription was not activated and no amount was debited.'
+                       : 'Payment was not confirmed. Check with your bank if you see a debit.'
                   )}
                 </p>
               </div>
@@ -676,13 +581,13 @@ export default function PaymentCheckoutModal({
                         <span className="font-black text-base text-slate-900">THENI<span className="text-blue-600">JOBS</span></span>
                         <CheckCircle2 size={16} className="text-emerald-600" />
                       </div>
-                      <p className="text-[10px] text-gray-500">Official Tax Invoice &amp; Payment Receipt</p>
+                       <p className="text-[10px] text-gray-500">Payment Receipt</p>
                       <p className="text-[9px] text-gray-400 mt-0.5">North Street, A.M. Patty, Uthamapalayam, Theni District, Tamil Nadu - 625533</p>
                     </div>
                   </div>
                   <div className="text-right shrink-0">
                     <span className="text-[10px] font-extrabold text-emerald-800 bg-emerald-100 px-2.5 py-0.5 rounded-md border border-emerald-200">
-                      ✓ PAID / ACTIVE
+                       {transactionDetails.status}
                     </span>
                     <p className="text-[10px] text-gray-600 font-mono mt-1 font-bold">{transactionDetails.receiptNo}</p>
                     <p className="text-[9px] text-gray-400 mt-0.5">{transactionDetails.date}</p>
@@ -692,7 +597,7 @@ export default function PaymentCheckoutModal({
                 {/* Details Grid: Billed To vs Dates */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-gray-50 rounded-2xl border border-gray-200 text-xs">
                   <div>
-                    <span className="text-[10px] text-gray-500 block font-bold uppercase tracking-wider">Billed To (Employer):</span>
+                     <span className="text-[10px] text-gray-500 block font-bold uppercase tracking-wider">Billed To:</span>
                     <p className="font-bold text-gray-900 text-sm mt-0.5">{transactionDetails.billedTo}</p>
                     <p className="text-[11px] text-gray-600 mt-0.5">{transactionDetails.address}</p>
                     {transactionDetails.email && <p className="text-[10px] text-gray-500 mt-0.5">Email: {transactionDetails.email}</p>}
@@ -702,17 +607,17 @@ export default function PaymentCheckoutModal({
                   <div className="space-y-1 sm:text-right border-t sm:border-t-0 pt-2 sm:pt-0 border-gray-200">
                     <div>
                       <span className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">Subscription Validity:</span>
-                      <p className="font-bold text-blue-700 text-xs mt-0.5">{transactionDetails.planName} (1 Year)</p>
+                       <p className="font-bold text-blue-700 text-xs mt-0.5">{transactionDetails.planName} ({planPeriod})</p>
                     </div>
                     <div className="flex sm:justify-end gap-2 text-[11px]">
                       <span className="text-gray-500">Start Date:</span>
-                      <strong className="text-gray-900">{transactionDetails.startDate}</strong>
+                       <strong className="text-gray-900">{transactionDetails.startDate || 'Pending review'}</strong>
                     </div>
                     <div className="flex sm:justify-end gap-2 text-[11px]">
                       <span className="text-gray-500">Ending Date:</span>
-                      <strong className="text-red-600">{transactionDetails.expiryDate}</strong>
+                       <strong className="text-red-600">{transactionDetails.expiryDate || 'Pending review'}</strong>
                     </div>
-                    <p className="text-[10px] text-emerald-700 font-semibold">365 Days Active Access</p>
+                     {activationStatus !== 'active' && <p className="text-[10px] text-amber-800 font-semibold">Activation awaiting review</p>}
                   </div>
                 </div>
 
@@ -724,16 +629,9 @@ export default function PaymentCheckoutModal({
                   </div>
                   <div className="flex justify-between font-semibold text-gray-900">
                     <div>
-                      <p>{transactionDetails.planName} Annual Subscription</p>
-                      <p className="text-[10px] font-normal text-gray-500">
-                        Validity: {transactionDetails.startDate} to {transactionDetails.expiryDate} (1 Year)
-                      </p>
+                       <p>{transactionDetails.planName} subscription</p>
                     </div>
                     <span>₹{transactionDetails.amount.toLocaleString('en-IN')}</span>
-                  </div>
-                  <div className="flex justify-between pt-2 border-t border-gray-200 text-xs text-gray-500">
-                    <span>GST &amp; Platform Charges</span>
-                    <span className="text-emerald-600 font-semibold">Included</span>
                   </div>
                   <div className="flex justify-between pt-2 border-t border-gray-200 font-black text-sm text-slate-900">
                     <span>Total Amount Paid</span>

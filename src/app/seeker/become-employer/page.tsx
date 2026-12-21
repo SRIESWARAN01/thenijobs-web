@@ -13,9 +13,9 @@ import { Button, PageHeader, PageShell } from '@/components/dashboard';
 import { useAuth } from '@/hooks/useAuth';
 import { useDocument } from '@/hooks/useFirestore';
 import { db } from '@/lib/firebase/config';
-import { collection, addDoc, doc, getDoc, setDoc, serverTimestamp, query, where, getDocs } from 'firebase/firestore';
+import { collection, doc, getDoc, query, where, getDocs } from 'firebase/firestore';
 import { useToast } from '@/contexts/ToastContext';
-import { reserveCompanySlug } from '@/lib/company/companyResolver';
+import { saveCompanyProfile } from '@/lib/company/saveCompanyProfile';
 
 const BUSINESS_CATEGORIES = [
   'Agriculture & Farming', 'Automobile & Transport', 'Banking & Finance',
@@ -109,6 +109,7 @@ export default function BecomeEmployerPage() {
         }
         if (foundDoc) {
           setExistingCompany(foundDoc);
+          const proof = (await getDoc(doc(db, 'companyVerification', foundDoc.id)).catch(() => null))?.data();
           setForm(prev => ({
             ...prev,
             name: foundDoc.name || prev.name,
@@ -124,8 +125,8 @@ export default function BecomeEmployerPage() {
             logoUrl: foundDoc.logoUrl || prev.logoUrl,
             bannerUrl: foundDoc.bannerUrl || prev.bannerUrl,
             employeeCount: foundDoc.employeeCount || prev.employeeCount,
-            proofType: foundDoc.proofType || prev.proofType,
-            proofNumber: foundDoc.proofNumber || prev.proofNumber,
+            proofType: proof?.proofType || foundDoc.proofType || prev.proofType,
+            proofNumber: proof?.proofNumber || foundDoc.proofNumber || prev.proofNumber,
           }));
         }
       } catch (err) {
@@ -183,7 +184,6 @@ export default function BecomeEmployerPage() {
     try {
       const companyPayload = {
         name: form.name.trim(),
-        slug: form.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || `company-${Date.now()}`,
         category: form.category,
         district: form.district,
         address: form.address.trim(),
@@ -193,7 +193,7 @@ export default function BecomeEmployerPage() {
         contactPerson: form.contactPerson.trim(),
         designation: form.designation,
         tagline: form.tagline.trim(),
-        description: form.description.trim() || `Verified local business in ${form.district}, Tamil Nadu.`,
+        description: form.description.trim(),
         website: form.website.trim(),
         logoUrl: form.logoUrl.trim(),
         bannerUrl: form.bannerUrl.trim(),
@@ -201,57 +201,11 @@ export default function BecomeEmployerPage() {
         employeeCount: form.employeeCount,
         proofType: form.proofType,
         proofNumber: form.proofNumber.trim(),
-        ownerId: user.uid,
-        ownerEmail: user.email || '',
-        verificationStatus: 'pending',
-        approvalStatus: 'pending',
-        isActive: false,
-        isVerified: false,
-        jobCount: 0,
-        rating: 0,
-        reviewCount: 0,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
       };
 
-      let companyDocId = existingCompany?.id;
-
-      if (existingCompany?.id) {
-        await setDoc(doc(db, 'companies', existingCompany.id), companyPayload, { merge: true });
-      } else {
-        const newDoc = await addDoc(collection(db, 'companies'), companyPayload);
-        companyDocId = newDoc.id;
-      }
-
-      if (companyDocId) {
-        await reserveCompanySlug(companyPayload.slug, companyDocId, user.uid, user.email);
-      }
-
-      // Update user doc with employerApplication metadata and link companyId
-      await setDoc(doc(db, 'users', user.uid), {
-        companyId: companyDocId,
-        employerApplication: {
-          status: 'pending',
-          companyId: companyDocId,
-          companyName: form.name.trim(),
-          submittedAt: new Date().toISOString(),
-        },
-        updatedAt: serverTimestamp(),
-      }, { merge: true });
-
-      // Notify admin
-      await addDoc(collection(db, 'notifications'), {
-        userId: 'admin',
-        type: 'system',
-        title: 'New Employer Registration Application 🏢',
-        message: `"${form.name.trim()}" (${form.district}) submitted an employer verification request with full details.`,
-        actionUrl: '/admin/businesses',
-        read: false,
-        createdAt: serverTimestamp(),
-      });
-
-      setExistingCompany({ ...companyPayload, id: companyDocId });
-      toast.success('🎉 Application Submitted Successfully!', 'Admin will review and approve your business profile shortly.');
+      const saved = await saveCompanyProfile(companyPayload, existingCompany?.id);
+      setExistingCompany({ ...existingCompany, ...companyPayload, id: saved.companyId, slug: saved.slug, verificationStatus: saved.status });
+      toast.success(saved.status === 'verified' ? 'Company profile updated.' : 'Application submitted for admin review.');
     } catch (err: any) {
       console.error('Submission error:', err);
       toast.error('Failed to submit application', err.message);

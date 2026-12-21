@@ -20,6 +20,7 @@ import {
   serverTimestamp, limit as fbLimit
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase/config';
+import { applyToJob } from '@/lib/firebase/firestoreService';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/contexts/ToastContext';
 import { useRecentlyViewed } from '@/hooks/useRecentlyViewed';
@@ -185,15 +186,17 @@ function formatPostedTime(millis: number): string {
   return new Date(millis).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
-export default function DailyJobsClient() {
+export default function DailyJobsClient({ initialJobs }: { initialJobs?: DailyJob[] } = {}) {
   const { user } = useAuth();
   const toast = useToast();
   const { recentJobs, addToRecentlyViewed, clearRecentlyViewed } = useRecentlyViewed();
 
-  // Core Data States
-  const [allJobs, setAllJobs] = useState<DailyJob[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [selectedJob, setSelectedJob] = useState<DailyJob | null>(null);
+  // Core Data States. When the server supplied the approved, unexpired
+  // projection the page renders real links in the initial HTML and skips the
+  // legacy browser query entirely.
+  const [allJobs, setAllJobs] = useState<DailyJob[]>(initialJobs ?? []);
+  const [loading, setLoading] = useState(!initialJobs);
+  const [selectedJob, setSelectedJob] = useState<DailyJob | null>(initialJobs?.[0] ?? null);
   const [savedJobIds, setSavedJobIds] = useState<string[]>([]);
 
   // Search & Filter States
@@ -249,6 +252,7 @@ export default function DailyJobsClient() {
 
   // Load Real Jobs from Firestore
   useEffect(() => {
+    if (initialJobs) return;
     let cancelled = false;
     const timeout = setTimeout(() => {
       if (!cancelled) setLoading(false);
@@ -362,7 +366,7 @@ export default function DailyJobsClient() {
       cancelled = true;
       clearTimeout(timeout);
     };
-  }, []);
+  }, [initialJobs]);
 
   // Save / Bookmark Job Toggle Handler
   const handleToggleSave = async (job: DailyJob, e?: React.MouseEvent) => {
@@ -459,43 +463,12 @@ export default function DailyJobsClient() {
 
     setApplying(true);
     try {
-      // 1. Duplicate check: prevent duplicate applications
-      const qExisting = query(
-        collection(db, 'applications'),
-        where('jobId', '==', quickApplyJob.id),
-        where('seekerId', '==', user.uid)
-      );
-      const existingSnap = await getDocs(qExisting);
-      if (!existingSnap.empty) {
-        toast.info('You have already applied for this job opening.');
-        setQuickApplyJob(null);
-        return;
-      }
-
-      // 2. Submit application document strictly matching security rule
-      const appPayload = {
-        jobId: quickApplyJob.id,
-        jobTitle: quickApplyJob.title,
-        companyId: quickApplyJob.companyId || 'direct',
-        companyName: quickApplyJob.company,
-        companyLogo: quickApplyJob.companyLogo || '',
-        seekerId: user.uid,
-        seekerName: user.displayName || 'Job Seeker',
-        seekerEmail: user.email || '',
-        seekerPhone: user.phone || '',
-        coverLetter: coverNote.trim(),
-        status: 'applied',
-        appliedAt: serverTimestamp(),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-
-      const docRef = await addDoc(collection(db, 'applications'), appPayload);
+      const applicationId = await applyToJob({ jobId: quickApplyJob.id, coverLetter: coverNote });
 
       setAppliedJobSuccess({
         title: quickApplyJob.title,
         company: quickApplyJob.company,
-        id: docRef.id,
+        id: applicationId,
       });
 
       // Record to recently viewed
@@ -1210,7 +1183,13 @@ export default function DailyJobsClient() {
                             <div className="flex items-start justify-between gap-2">
                               <div>
                                 <h3 className="text-sm sm:text-base font-bold text-gray-900 group-hover:text-blue-600 transition-colors leading-tight">
-                                  {job.title}
+                                  <Link
+                                    href={`/jobs/${job.slug || job.id}`}
+                                    onClick={e => e.stopPropagation()}
+                                    className="hover:text-blue-600 hover:underline"
+                                  >
+                                    {job.title}
+                                  </Link>
                                 </h3>
                                 <div className="flex items-center gap-1.5 mt-0.5">
                                   <p className="text-xs text-slate-700 font-semibold truncate">{job.company}</p>

@@ -10,8 +10,10 @@ import {
 } from 'lucide-react';
 import { useCollection } from '@/hooks/useFirestore';
 import { useAuth } from '@/contexts/AuthContext';
+import { sessionHeaders } from '@/lib/api/sessionHeaders';
 import {
   SUBSCRIPTION_PLANS,
+  FREE_TRIAL_NAME,
   FEATURE_ACCESS_MATRIX_20_ROWS,
   FeatureMatrixRow,
   FeatureAccessType,
@@ -366,7 +368,7 @@ export default function SubscriptionsPage() {
     // Guard: Trial Plan should NOT be accidentally renewed as Standard 1-year without admin confirmation
     if (sub.plan === 'trial' || sub.status === 'trial') {
       const confirmedPlan = prompt(
-        `This business is on a 7-Day Free Trial.\n\nTo activate a paid annual subscription, enter plan name:\n• basic (₹999/yr)\n• standard (₹1,800/yr)\n• premium (₹3,500/yr)\n• enterprise (₹5,000/yr)\n\nOr enter "extend" to extend the trial by 7 days:`,
+        `This business is on a ${FREE_TRIAL_NAME}.\n\nEnter an annual plan name (basic, standard, premium, enterprise) for manual activation after payment review.\n\nOr enter "extend" to extend the trial by 7 days:`,
         'standard'
       );
       if (!confirmedPlan) return;
@@ -435,10 +437,7 @@ export default function SubscriptionsPage() {
 
       const res = await fetch('/api/admin/plans', {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${currentUser?.uid || 'admin_token'}`,
-        },
+        headers: await sessionHeaders(),
         body: JSON.stringify({
           plans: updatedPlans,
         }),
@@ -479,10 +478,7 @@ export default function SubscriptionsPage() {
 
       const res = await fetch('/api/admin/plans', {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${currentUser?.uid || 'admin_token'}`,
-        },
+        headers: await sessionHeaders(),
         body: JSON.stringify({ plans: updatedPlans }),
       });
 
@@ -508,10 +504,7 @@ export default function SubscriptionsPage() {
 
       const res = await fetch('/api/admin/plans', {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${currentUser?.uid || 'admin_token'}`,
-        },
+        headers: await sessionHeaders(),
         body: JSON.stringify({
           featureMatrix: updatedMatrix,
         }),

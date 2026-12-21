@@ -7,6 +7,8 @@ import { db } from '@/lib/firebase/config';
 import { SEEKER_PUBLIC_PROFILE_FEE_INR } from '@/lib/constants';
 import { useToast } from '@/contexts/ToastContext';
 import { safeParseResponse } from '@/lib/api/safeResponse';
+import { sessionHeaders } from '@/lib/api/sessionHeaders';
+import { loadRazorpayScript } from '@/lib/razorpayCheckout';
 
 interface SeekerPublicProfileModalProps {
   isOpen: boolean;
@@ -17,33 +19,11 @@ interface SeekerPublicProfileModalProps {
   onActivated?: () => void;
 }
 
-// Same dynamic-load pattern as PaymentCheckoutModal.tsx -- duplicated rather than shared since
-// it's a small, self-contained helper and this component intentionally does not reuse that
-// modal's client-driven verify flow (see the header comment on the webhook route for why).
-function loadRazorpayScript(): Promise<boolean> {
-  return new Promise((resolve) => {
-    if (typeof window === 'undefined') return resolve(false);
-    if ((window as any).Razorpay) return resolve(true);
-
-    const script = document.createElement('script');
-    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-    script.async = true;
-    script.onload = () => resolve(true);
-    script.onerror = () => resolve(false);
-    document.body.appendChild(script);
-  });
-}
-
 const WEBHOOK_WAIT_TIMEOUT_MS = 30000;
 
 /**
- * SEEKERPRIVACY-1 — unlike PaymentCheckoutModal.tsx, this never calls /api/payment/verify.
- * Activation (isPortfolioPublic + publicProfilePaidUntil) happens exclusively via the real
- * server-to-server Razorpay webhook in ../../app/api/payment/seeker-public-profile/webhook,
- * independent of this browser tab. After the Razorpay popup reports a client-side success, this
- * component only WATCHES seekerProfiles/{userId} (a live Firestore listener, permitted by the
- * existing owner-read rule) for the webhook's own write to land — it never asserts success on
- * the client's own say-so.
+ * The checkout callback and webhook use the same server-side activation transaction.
+ * The listener waits for confirmation of this specific payment when the callback is delayed.
  */
 export default function SeekerPublicProfileModal({
   isOpen,
@@ -79,10 +59,11 @@ export default function SeekerPublicProfileModal({
     setState('waiting');
     setLastPaymentId(paymentId);
 
+    unsubscribeRef.current?.();
     unsubscribeRef.current = onSnapshot(doc(db, 'seekerProfiles', userId), (snap) => {
       const data = snap.data();
       const paidUntil = data?.publicProfilePaidUntil?.toMillis?.() ?? null;
-      if (data?.isPortfolioPublic === true && paidUntil && paidUntil > Date.now()) {
+      if (data?.publicProfilePaymentId === paymentId && data.isPortfolioPublic === true && paidUntil && paidUntil > Date.now()) {
         unsubscribeRef.current?.();
         if (timeoutRef.current) clearTimeout(timeoutRef.current);
         setState('success');
@@ -95,12 +76,9 @@ export default function SeekerPublicProfileModal({
 
     timeoutRef.current = setTimeout(() => {
       unsubscribeRef.current?.();
-      // The payment genuinely captured (Razorpay's own popup confirmed it) -- this is not a
-      // failure, just a slower-than-usual webhook delivery. Never claim success that hasn't
-      // actually landed in Firestore yet.
       setState('failed');
       setErrorMessage(
-        `Your payment was received but activation is taking longer than expected. It will complete automatically shortly — reopen this page in a minute, or contact support with payment ID ${paymentId} if it doesn't.`,
+        `Payment confirmation is taking longer than expected. If money was debited, do not pay again. Contact support with payment ID ${paymentId}.`,
       );
     }, WEBHOOK_WAIT_TIMEOUT_MS);
   };
@@ -112,8 +90,7 @@ export default function SeekerPublicProfileModal({
     try {
       const orderRes = await fetch('/api/payment/seeker-public-profile/create-order', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId }),
+        headers: await sessionHeaders(),
       });
       const parsedOrder = await safeParseResponse<any>(orderRes);
       const orderData = parsedOrder.data || {};
@@ -128,10 +105,11 @@ export default function SeekerPublicProfileModal({
         return;
       }
 
+      let checkingPayment = false;
       const options = {
         key: orderData.key || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || '',
-        amount: Math.round(SEEKER_PUBLIC_PROFILE_FEE_INR * 100),
-        currency: 'INR',
+        amount: orderData.amountPaise,
+        currency: orderData.currency,
         name: 'THENIJOBS',
         description: 'Public Profile — 1 Year Access',
         image: '/logo.png',
@@ -143,11 +121,14 @@ export default function SeekerPublicProfileModal({
         theme: { color: '#10B981', backdrop_color: 'rgba(15, 23, 42, 0.75)' },
         modal: {
           ondismiss: function () {
+            if (checkingPayment) return;
             setState('failed');
-            setErrorMessage('Payment window was closed or cancelled. No funds were debited.');
+            setErrorMessage('Checkout was closed. If money was debited, contact support before retrying.');
           },
         },
         handler: async function (response: any) {
+          if (checkingPayment) return;
+          checkingPayment = true;
           if (!response?.razorpay_payment_id) {
             setState('failed');
             setErrorMessage('The gateway returned an incomplete confirmation. If money was debited, contact support — do not pay again.');
@@ -159,17 +140,16 @@ export default function SeekerPublicProfileModal({
           try {
             const verifyRes = await fetch('/api/payment/seeker-public-profile/verify', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: await sessionHeaders(),
               body: JSON.stringify({
-                orderId: response.razorpay_order_id,
+                orderId: orderData.orderId,
                 paymentId: response.razorpay_payment_id,
                 signature: response.razorpay_signature,
-                userId,
               }),
             });
             const parsedVerify = await safeParseResponse<any>(verifyRes);
             const verifyData = parsedVerify.data || {};
-            if (parsedVerify.ok && verifyData.success) {
+            if (parsedVerify.ok && verifyData.success && verifyData.activationStatus === 'active') {
               setState('success');
               toast.success('🎉 Portfolio Website is now LIVE!', 'Your candidate portfolio is verified and published for 1 year.');
               onActivated?.();
@@ -186,8 +166,7 @@ export default function SeekerPublicProfileModal({
 
       const rzp = new (window as any).Razorpay(options);
       rzp.on('payment.failed', function (response: any) {
-        setState('failed');
-        setErrorMessage(response.error?.description || 'Payment transaction was declined by bank/UPI.');
+        if (!checkingPayment) setErrorMessage(response.error?.description || 'The bank declined the payment.');
       });
       rzp.open();
     } catch (err: any) {

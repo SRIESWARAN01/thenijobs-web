@@ -67,9 +67,10 @@ describe('Admin Job Alerts & Cross-Role Workflow Audit Tests', () => {
     const firestoreServicePath = path.join(rootDir, 'src/lib/firebase/firestoreService.ts');
     const content = fs.readFileSync(firestoreServicePath, 'utf8');
 
-    // approveBusinessOwner promotes role and links company
-    assert.ok(content.includes("role: 'business_owner'"), 'approveBusinessOwner must promote role to business_owner');
-    assert.ok(content.includes("userUpdates['employerApplication.status'] = 'approved'"), 'Must update employerApplication.status to approved');
+    const approval = fs.readFileSync(path.join(rootDir, 'src/app/api/admin/business-approval/route.ts'), 'utf8');
+    assert.match(content, /approveBusinessOwner[\s\S]*requestBusinessApproval\(\{ userId \}\)/);
+    assert.match(approval, /user\?\.role === 'job_seeker' \? 'employer' : user\?\.role/);
+    assert.match(approval, /'employerApplication.status': 'approved'/);
 
     // rejectBusinessOwner handles employer application
     assert.ok(content.includes("updates['employerApplication.status'] = 'rejected'"), 'rejectBusinessOwner must update employerApplication.status to rejected');

@@ -204,7 +204,7 @@ export async function dispatchTalukWhatsAppBroadcast(
     userId: options.userId,
     paymentId: options.paymentId || '',
     broadcastAt: now.toISOString(),
-    status: 'auto_broadcast_dispatched',
+    status: 'share_ready',
     webhookSent: false,
     webhookResponse: null as any,
   };
@@ -222,7 +222,9 @@ export async function dispatchTalukWhatsAppBroadcast(
           text: broadcastText,
           jobId: job.id,
           applyUrl: `https://www.thenijobs.com/jobs/${job.id}`,
+          paymentId: options.paymentId || '',
         }),
+        signal: AbortSignal.timeout(6000),
       });
       broadcastRecord.webhookSent = resp.ok;
       broadcastRecord.webhookResponse = { status: resp.status, ok: resp.ok };
@@ -235,7 +237,8 @@ export async function dispatchTalukWhatsAppBroadcast(
   // Record broadcast event in Admin Firestore
   try {
     const db = getAdminFirestore();
-    const broadcastRef = db.collection('talukWhatsAppBroadcasts').doc(`${job.id}_${now.getTime()}`);
+    const broadcastRef = db.collection('talukWhatsAppBroadcasts').doc(options.paymentId || `${job.id}_${now.getTime()}`);
+    broadcastRecord.status = broadcastRecord.webhookSent ? 'auto_broadcast_dispatched' : 'share_ready';
     await broadcastRef.set(broadcastRecord, { merge: true });
   } catch (fsErr: any) {
     console.error('[Taluk WhatsApp Broadcast Firestore Save Error]:', fsErr.message);

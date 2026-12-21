@@ -120,12 +120,19 @@ function SkeletonCard() {
   );
 }
 
-export default function FeaturedBusinesses() {
-  const [companies, setCompanies] = useState<Company[]>([]);
-  const [loading, setLoading] = useState(true);
+export default function FeaturedBusinesses({ companies: initialCompanies }: {
+  companies?: Array<{
+    id: string; slug: string; name: string; category: string; district: string; rating: number;
+    reviews: number; jobs: number; isVerified: boolean; isPremium: boolean; tagline: string;
+    logo: string; logoUrl: string; coverUrl: string;
+  }>;
+}) {
+  const [companies, setCompanies] = useState<Company[]>(initialCompanies || []);
+  const [loading, setLoading] = useState(!initialCompanies);
   const [error, setError] = useState(false);
 
   useEffect(() => {
+    if (initialCompanies) return;
     let cancelled = false;
     const timeout = setTimeout(() => {
       if (cancelled) return;
@@ -171,7 +178,7 @@ export default function FeaturedBusinesses() {
     load();
 
     return () => { cancelled = true; clearTimeout(timeout); };
-  }, []);
+  }, [initialCompanies]);
 
   return (
     <section className="py-14" style={{ background: '#FFFFFF', fontFamily: "'Inter', sans-serif" }}>

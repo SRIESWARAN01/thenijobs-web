@@ -21,7 +21,7 @@ service firebase.storage {
     }
 
     function isImage() {
-      return request.resource.contentType.matches('image/.*');
+      return request.resource.contentType.matches('image/(jpeg|png|webp|gif|avif)');
     }
 
     function isPDF() {
@@ -99,8 +99,11 @@ service firebase.storage {
     // ===== STANDALONE SERVICE BANNERS =====
     match /services/{serviceId}/banner/{fileName} {
       allow read:  if true;
-      allow write: if isAuthenticated() && isImage() && isUnder10MB();
-      allow delete: if isAuthenticated() || isAdmin();
+      allow create, update: if (isAdmin() || (isAuthenticated() &&
+        firestore.get(/databases/(default)/documents/services/$(serviceId)).data.providerId == request.auth.uid)) &&
+        isImage() && isUnder10MB();
+      allow delete: if isAdmin() || (isAuthenticated() &&
+        firestore.get(/databases/(default)/documents/services/$(serviceId)).data.providerId == request.auth.uid);
     }
 
     // ===== RESUMES =====

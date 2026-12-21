@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { useRouter, usePathname } from 'next/navigation';
+import { useRouter } from 'next/navigation';
 import Header from '@/components/navigation/Header';
 import BottomNav from '@/components/navigation/BottomNav';
 import {
@@ -16,10 +16,13 @@ import { useDocument, useCollection } from '@/hooks/useFirestore';
 import { useRecentlyViewed } from '@/hooks/useRecentlyViewed';
 import { followCompany, unfollowCompany, isFollowingCompany, applyToJob } from '@/lib/firebase/firestoreService';
 import { db } from '@/lib/firebase/config';
-import { doc, getDoc, addDoc, collection, query, where, getDocs, writeBatch, serverTimestamp, limit as fbLimit } from 'firebase/firestore';
+import { doc, getDoc, addDoc, collection, query, where, getDocs, writeBatch, serverTimestamp } from 'firebase/firestore';
 import { useToast } from '@/contexts/ToastContext';
 import JobApplySuccessModal from '@/components/ui/JobApplySuccessModal';
 import { slugify } from '@/lib/seo/jobSlug';
+import { formatJobDate, jobDeadline, isJobExpired } from '@/lib/seo/expiredJobUtils';
+import { formatSalaryDisplay } from '@/lib/seo/jobSalary';
+import { LOCATIONS_DATA } from '@/components/seo/locationData';
 import UrgentSpotlightBadge from '@/components/jobs/UrgentSpotlightBadge';
 import WhatsAppStatusButton from '@/components/jobs/WhatsAppStatusButton';
 import WhatsAppDirectApplyModal from '@/components/jobs/WhatsAppDirectApplyModal';
@@ -38,6 +41,8 @@ interface JobRecord {
   state: string;
   salaryMin: number;
   salaryMax: number;
+  salaryType?: string;
+  isRemote?: boolean;
   jobType: string;
   posted: string;
   openings: number;
@@ -57,91 +62,22 @@ interface JobRecord {
   benefits?: string[];
 }
 
-interface InitialJobData {
-  id: string;
-  slug?: string;
-  title: string;
-  companyName: string;
-  companyId: string;
-  companySlug?: string;
-  location: string;
-  district: string;
-  state: string;
-  salaryMin: number;
-  salaryMax: number;
-  jobType: string;
-  openings: number;
-  isUrgent: boolean;
-  isVerified: boolean;
-  whatsapp?: string;
-  phone?: string;
-  experience?: string;
-  education?: string;
-  description: string;
-  responsibilities: string[];
-  requirements: string[];
-  skills: string[];
-  benefits: string[];
-  posted: string;
-  deadline: string;
-  logo: string;
-  isExpired?: boolean;
-  expiredMessage?: string;
-}
+type SimilarJob = Pick<JobRecord, 'id' | 'slug' | 'title' | 'companyName' | 'district' | 'jobType' | 'salaryMin' | 'salaryMax' | 'salaryType'>;
 
-export default function JobDetailPageClient({ id: idProp, initialJob }: { id: string; initialJob?: InitialJobData }) {
+export default function JobDetailPageClient({ id, initialJob, similarJobs = [] }: {
+  id: string; initialJob?: JobRecord; similarJobs?: SimilarJob[];
+}) {
   const router = useRouter();
-  const pathname = usePathname();
-  const urlId = pathname?.split('/').filter(Boolean).pop() || '';
-  const id = (urlId && urlId !== '_fallback' && urlId !== 'demo') ? urlId : idProp;
-  const { user, loading: authLoading } = useAuth();
+  const { user } = useAuth();
   const uid = user?.uid;
   const isAdmin = user?.role === 'admin' || user?.role === 'super_admin';
   const isEmployerRole = user?.role === 'employer' || user?.role === 'business_owner';
   const { data: userCompanies } = useCollection<any>('companies', [
     where('ownerId', '==', uid || '')
   ], { skip: !uid || !isEmployerRole });
-  const userCompanyId = userCompanies?.[0]?.id || user?.companyId;
-
-  // Use initialJob from server for instant hydration if it matches current id (by docId or slug)
-  const hasValidInitialJob = Boolean(
-    initialJob &&
-    (initialJob.id === id || initialJob.slug === id) &&
-    id !== '_fallback' &&
-    id !== 'demo'
-  );
-  const [job, setJob] = useState<JobRecord | null>(
-    hasValidInitialJob && initialJob ? {
-      id: initialJob.id,
-      slug: initialJob.slug || '',
-      title: initialJob.title,
-      companyName: initialJob.companyName,
-      companyId: initialJob.companyId,
-      companySlug: initialJob.companySlug || (initialJob.companyName ? slugify(initialJob.companyName) : ''),
-      location: initialJob.location,
-      district: initialJob.district,
-      state: initialJob.state,
-      salaryMin: initialJob.salaryMin,
-      salaryMax: initialJob.salaryMax,
-      jobType: initialJob.jobType,
-      posted: initialJob.posted || 'Recently',
-      openings: initialJob.openings,
-      logo: initialJob.logo,
-      isUrgent: initialJob.isUrgent,
-      isVerified: initialJob.isVerified,
-      whatsapp: initialJob.whatsapp,
-      phone: initialJob.phone,
-      experience: initialJob.experience,
-      education: initialJob.education,
-      deadline: initialJob.deadline || 'N/A',
-      description: initialJob.description,
-      responsibilities: initialJob.responsibilities,
-      requirements: initialJob.requirements,
-      skills: initialJob.skills,
-      benefits: initialJob.benefits,
-    } : null
-  );
-  const [loading, setLoading] = useState(!hasValidInitialJob);
+  const [preview, setPreview] = useState<JobRecord | null>(null);
+  const isPostingEmployer = isEmployerRole && userCompanies?.some(company => company.id === (initialJob || preview)?.companyId);
+  const job = initialJob || (preview?.id === id && (isAdmin || isPostingEmployer) ? preview : null);
   const [saved, setSaved] = useState(false);
   const [applying, setApplying] = useState(false);
   const [hasApplied, setHasApplied] = useState(false);
@@ -152,7 +88,6 @@ export default function JobDetailPageClient({ id: idProp, initialJob }: { id: st
   const [coverLetter, setCoverLetter] = useState('');
   const [selectedResumeId, setSelectedResumeId] = useState('');
   const [showShareMenu, setShowShareMenu] = useState(false);
-  const [similarJobs, setSimilarJobs] = useState<any[]>([]);
   const [following, setFollowing] = useState(false);
   const [followLoading, setFollowLoading] = useState(false);
   const [companyResponseTime, setCompanyResponseTime] = useState<string | null>(null);
@@ -164,119 +99,32 @@ export default function JobDetailPageClient({ id: idProp, initialJob }: { id: st
   const { data: seekerProfile } = useDocument<any>('seekerProfiles', uid);
   const resumes = seekerProfile?.resumes || [];
 
-  // 1. Fetch job details from Firestore
+  // The public listing has already been resolved by its canonical URL. Only
+  // an authenticated, authorized preview of a closed listing needs another read.
   useEffect(() => {
-    if (!id || id === '_fallback') return;
-    // Skip Firestore fetch if we already have matching initialJob from server
-    if (hasValidInitialJob) { setLoading(false); return; }
-    async function loadJob() {
-      try {
-        setLoading(true);
-        let d: any = null;
-        let docId = id;
-
-        // 1. Direct document lookup if id is not a hyphenated slug
-        if (!id.includes('-')) {
-          const docSnap = await getDoc(doc(db, 'jobs', id));
-          if (docSnap.exists()) {
-            d = docSnap.data();
-            docId = docSnap.id;
-          }
-        }
-
-        // 2. Query by slug
-        if (!d) {
-          const qSlug = query(
-            collection(db, 'jobs'),
-            where('slug', '==', id),
-            where('status', '==', 'active'),
-            fbLimit(1)
-          );
-          const snapSlug = await getDocs(qSlug);
-          if (!snapSlug.empty) {
-            d = snapSlug.docs[0].data();
-            docId = snapSlug.docs[0].id;
-          }
-        }
-
-        // 3. Query by aliases
-        if (!d) {
-          const qAlias = query(
-            collection(db, 'jobs'),
-            where('aliases', 'array-contains', id),
-            where('status', '==', 'active'),
-            fbLimit(1)
-          );
-          const snapAlias = await getDocs(qAlias);
-          if (!snapAlias.empty) {
-            d = snapAlias.docs[0].data();
-            docId = snapAlias.docs[0].id;
-          }
-        }
-
-        // 4. Direct doc get fallback
-        if (!d && id.includes('-')) {
-          const docSnap = await getDoc(doc(db, 'jobs', id));
-          if (docSnap.exists()) {
-            d = docSnap.data();
-            docId = docSnap.id;
-          }
-        }
-
-        if (d) {
-          // Note: If inactive/expired, render checks (isJobActuallyExpired & isPrivileged) will guard access.
-
-          // If accessed by legacy docId and a slug exists, replace URL
-          if (d.slug && id === docId && id !== d.slug) {
-            router.replace(`/jobs/${d.slug}`);
-          }
-
-          setJob({
-            id: docId,
-            slug: d.slug || '',
-            title: d.title || '',
-            companyName: d.companyName || 'Verified Employer',
-            companyId: d.companyId || '',
-            companySlug: d.companySlug || (d.companyName ? slugify(d.companyName) : ''),
-            location: d.location || d.district || 'Theni',
-            district: d.district || 'Theni',
-            state: d.state || 'Tamil Nadu',
-            salaryMin: d.salaryMin || 0,
-            salaryMax: d.salaryMax || 0,
-            jobType: d.jobType || 'full_time',
-            posted: d.createdAt ? new Date(d.createdAt.seconds * 1000).toLocaleDateString('en-IN') : 'Recently',
-            openings: d.openings ? Number(d.openings) : 1,
-            // companyLogoUrl is the field src/app/employer/post-job/page.tsx actually writes
-            // onto a job document; logoUrl/companyLogo/logo are kept as fallbacks for any
-            // differently-shaped job doc (duplicated/legacy), never observed to be the primary
-            // source in this repo's own job-creation code.
-            logo: d.companyLogoUrl || d.logoUrl || d.companyLogo || d.logo || '',
-            isUrgent: d.isUrgent || false,
-            isVerified: d.isVerified || false,
-            whatsapp: d.whatsapp || d.phone || '919360519460',
-            phone: d.phone || '',
-            experience: d.experience || 'Not specified',
-            education: d.education || 'Not specified',
-            deadline: d.expiresAt ? new Date(d.expiresAt.seconds * 1000).toLocaleDateString('en-IN') : 'N/A',
-            description: d.description || '',
-            responsibilities: d.responsibilities || [],
-            requirements: d.requirements || [],
-            skills: d.skills || [],
-            benefits: d.benefits || []
-          });
-        }
-      } catch (err) {
-        console.error('Error loading job details:', err);
-      } finally {
-        setLoading(false);
-      }
-    }
-    loadJob();
-  }, [id, hasValidInitialJob, router]);
+    if (initialJob || !uid || (!isAdmin && !isEmployerRole)) return;
+    let cancelled = false;
+    void getDoc(doc(db, 'jobs', id)).then(snapshot => {
+      const d = snapshot.data();
+      if (!d || cancelled || !isJobExpired(d).isExpired ||
+          (!isAdmin && !userCompanies.some(company => company.id === d.companyId))) return;
+      setPreview({
+        id, slug: d.slug, title: d.title, companyName: d.companyName || '', companyId: d.companyId,
+        companySlug: d.companySlug, location: d.location || d.district || '', district: d.district || '', state: d.state || '',
+        salaryMin: d.salaryMin || 0, salaryMax: d.salaryMax || 0, salaryType: d.salaryType,
+        jobType: d.jobType || '', posted: formatJobDate(d.publishedAt || d.createdAt), openings: d.openings || 1,
+        logo: d.companyLogoUrl || d.companyLogo || '', isUrgent: false, isVerified: d.isVerified === true,
+        whatsapp: d.whatsapp || d.phone || '', phone: d.phone || '', deadline: jobDeadline(d)?.toISOString(),
+        description: d.description || '', experience: d.experience, education: d.education,
+        responsibilities: d.responsibilities, requirements: d.requirements, skills: d.skills, benefits: d.benefits,
+      });
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [id, initialJob, uid, isAdmin, isEmployerRole, userCompanies]);
 
   // Track recently viewed + fetch company response time
   useEffect(() => {
-    if (!job) return;
+    if (!job || !initialJob) return;
     addToRecentlyViewed({
       id: job.id,
       slug: job.slug,
@@ -297,32 +145,7 @@ export default function JobDetailPageClient({ id: idProp, initialJob }: { id: st
         }
       }).catch(() => {});
     }
-  }, [job, addToRecentlyViewed]);
-
-  // Fetch similar jobs
-  useEffect(() => {
-    if (!job) return;
-    async function loadSimilarJobs() {
-      try {
-        const q = query(
-          collection(db, 'jobs'),
-          where('isActive', '==', true),
-          where('status', '==', 'active'),
-          where('district', '==', job!.district),
-          fbLimit(5)
-        );
-        const snap = await getDocs(q);
-        const targetId = job?.id || id;
-        const targetSlug = job?.slug || id;
-        const results = snap.docs
-          .filter(d => d.id !== targetId && d.data().slug !== targetSlug)
-          .slice(0, 4)
-          .map(d => ({ id: d.id, slug: d.data().slug || '', ...d.data() }));
-        setSimilarJobs(results);
-      } catch { /* ignore */ }
-    }
-    loadSimilarJobs();
-  }, [job, id]);
+  }, [job, initialJob, addToRecentlyViewed]);
 
   // 2. Check if job is saved & if already applied & following
   useEffect(() => {
@@ -429,6 +252,7 @@ export default function JobDetailPageClient({ id: idProp, initialJob }: { id: st
           jobType: job.jobType,
           salaryMin: job.salaryMin,
           salaryMax: job.salaryMax,
+          salaryType: job.salaryType || '',
           savedAt: serverTimestamp()
         });
         setSaved(true);
@@ -476,57 +300,20 @@ export default function JobDetailPageClient({ id: idProp, initialJob }: { id: st
     }
   };
 
-  // Calculate deadline urgency
-  const getDeadlineInfo = () => {
-    if (!job?.deadline || job.deadline === 'N/A') return { text: 'N/A', urgent: false, daysLeft: null };
-    try {
-      let deadlineDate: Date | null = null;
-      if (typeof job.deadline === 'string' && job.deadline.includes('/')) {
-        const parts = job.deadline.split('/');
-        deadlineDate = new Date(Number(parts[2]), Number(parts[1]) - 1, Number(parts[0]));
-      } else {
-        deadlineDate = new Date(job.deadline);
-      }
-      if (!deadlineDate || isNaN(deadlineDate.getTime())) return { text: job.deadline, urgent: false, daysLeft: null };
-      const now = new Date();
-      const diffDays = Math.ceil((deadlineDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
-      if (diffDays < 0) return { text: 'Expired', urgent: true, daysLeft: 0 };
-      if (diffDays === 0) return { text: 'Closes Today!', urgent: true, daysLeft: 0 };
-      if (diffDays === 1) return { text: 'Closes Tomorrow!', urgent: true, daysLeft: 1 };
-      if (diffDays <= 3) return { text: `Closes in ${diffDays} days!`, urgent: true, daysLeft: diffDays };
-      if (diffDays <= 7) return { text: `${diffDays} days left`, urgent: false, daysLeft: diffDays };
-      return { text: job.deadline, urgent: false, daysLeft: diffDays };
-    } catch {
-      return { text: job.deadline, urgent: false, daysLeft: null };
-    }
+  const deadline = jobDeadline({ deadline: job?.deadline });
+  const [now, setNow] = useState<number | null>(null);
+  useEffect(() => {
+    if (!job?.deadline) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, [job?.deadline]);
+  const isJobActuallyExpired = !initialJob || Boolean(deadline && now && deadline.getTime() < now);
+  const deadlineInfo = {
+    text: isJobActuallyExpired ? 'Expired' : formatJobDate(deadline) || 'Not specified',
+    urgent: Boolean(deadline && now && deadline.getTime() - now < 3 * 86_400_000),
   };
-  const deadlineInfo = getDeadlineInfo();
-
-  const isJobActuallyExpired = Boolean(
-    initialJob?.isExpired ||
-    deadlineInfo.text === 'Expired' ||
-    (job && (job as any).status === 'expired') ||
-    (job && (job as any).isActive === false)
-  );
-
-  const isPostingEmployer = Boolean(
-    user &&
-    isEmployerRole &&
-    (
-      (userCompanyId && (userCompanyId === job?.companyId || userCompanyId === initialJob?.companyId)) ||
-      ((job as any)?.postedBy && (job as any)?.postedBy === uid)
-    )
-  );
   const isPrivileged = isAdmin || isPostingEmployer;
-
-  if (loading || (isJobActuallyExpired && authLoading)) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-screen bg-[#F8FAFC] text-[#111827]">
-        <Loader2 size={36} className="text-[#2563EB] animate-spin mb-4" />
-        <p className="text-sm text-slate-500">Loading job details...</p>
-      </div>
-    );
-  }
 
   // Not found or removed — clean public page with no admin/renewal exposure
   if (!job) {
@@ -591,9 +378,8 @@ export default function JobDetailPageClient({ id: idProp, initialJob }: { id: st
     );
   }
 
-  const salaryStr = job.salaryMin && job.salaryMax
-    ? `₹${job.salaryMin.toLocaleString('en-IN')} - ₹${job.salaryMax.toLocaleString('en-IN')}`
-    : 'Salary Negotiable';
+  const salaryStr = formatSalaryDisplay(job.salaryMin, job.salaryMax, job.salaryType);
+  const area = slugify(job.district);
 
   const isQuickResponder = companyResponseTime && ['< 24 hours', 'Within 24 hours', 'Same day', '< 1 day'].some(t => companyResponseTime.toLowerCase().includes(t.toLowerCase()));
 
@@ -691,10 +477,14 @@ export default function JobDetailPageClient({ id: idProp, initialJob }: { id: st
           <ChevronRight size={11} className="text-gray-400" />
           <Link href="/jobs" className="hover:text-blue-700 font-medium transition-colors">Jobs</Link>
           <ChevronRight size={11} className="text-gray-400" />
-          <Link href={`/jobs-in-${(job.district || 'theni').toLowerCase().replace(/\s+/g, '-')}`} className="hover:text-blue-700 font-semibold transition-colors">
-            Jobs in {job.district || 'Theni'}
-          </Link>
-          <ChevronRight size={11} className="text-gray-400" />
+          {Object.hasOwn(LOCATIONS_DATA, area) && (
+            <>
+              <Link href={`/jobs-in-${area}`} className="hover:text-blue-700 font-semibold transition-colors">
+                Jobs in {job.district}
+              </Link>
+              <ChevronRight size={11} className="text-gray-400" />
+            </>
+          )}
           <span className="text-slate-900 font-bold truncate max-w-[200px]">{job.title}</span>
         </nav>
 
@@ -799,11 +589,11 @@ export default function JobDetailPageClient({ id: idProp, initialJob }: { id: st
                   </div>
 
                   <div className="flex flex-wrap gap-x-4 gap-y-1.5 mt-3 text-sm text-gray-450">
-                    <span className="flex items-center gap-1.5"><MapPin size={13} className="text-violet-400" />{job.location}, {job.state}</span>
-                    <span className="flex items-center gap-1.5"><Banknote size={13} className="text-emerald-400" />{salaryStr} / Month</span>
-                    <span className="flex items-center gap-1.5"><Briefcase size={13} className="text-cyan-400" />{job.jobType.replace('_', ' ').toUpperCase()}</span>
+                    <span className="flex items-center gap-1.5"><MapPin size={13} className="text-violet-400" />{job.isRemote ? 'Remote · India' : [job.location, job.state].filter(Boolean).join(', ')}</span>
+                    <span className="flex items-center gap-1.5"><Banknote size={13} className="text-emerald-400" />{salaryStr}</span>
+                    {job.jobType && <span className="flex items-center gap-1.5"><Briefcase size={13} className="text-cyan-400" />{job.jobType.replaceAll('_', ' ').toUpperCase()}</span>}
                     <span className="flex items-center gap-1.5"><Users size={13} />{job.openings} Opening{job.openings > 1 ? 's' : ''}</span>
-                    <span className="flex items-center gap-1.5"><Clock size={13} />Posted {job.posted}</span>
+                    {job.posted && <span className="flex items-center gap-1.5"><Clock size={13} />Posted {job.posted}</span>}
                   </div>
                 </div>
               </div>
@@ -932,7 +722,6 @@ export default function JobDetailPageClient({ id: idProp, initialJob }: { id: st
             <div className="glass-card rounded-2xl p-5 sticky top-20">
               <div className="text-center mb-4">
                 <div className="text-2xl font-bold text-gray-900">{salaryStr}</div>
-                <div className="text-xs text-gray-500">per month</div>
               </div>
               {isJobActuallyExpired ? (
                 <button disabled className="w-full py-3.5 rounded-xl bg-gray-100 border border-gray-200 text-gray-500 font-semibold text-sm cursor-not-allowed mb-3">
@@ -1031,15 +820,13 @@ export default function JobDetailPageClient({ id: idProp, initialJob }: { id: st
           <div className="mt-8">
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-lg font-bold text-gray-900">Similar Jobs in {job.district}</h2>
-              <Link href={`/jobs?search=&district=${job.district}`} className="text-xs text-blue-600 font-semibold hover:text-blue-700">
+              <Link href={`/jobs?location=${encodeURIComponent(job.district)}`} className="text-xs text-blue-600 font-semibold hover:text-blue-700">
                 View All →
               </Link>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {similarJobs.map((sj: any) => {
-                const sjSalary = sj.salaryMin && sj.salaryMax
-                  ? `₹${Number(sj.salaryMin).toLocaleString('en-IN')} - ₹${Number(sj.salaryMax).toLocaleString('en-IN')}/mo`
-                  : 'Salary Negotiable';
+              {similarJobs.map(sj => {
+                const sjSalary = formatSalaryDisplay(sj.salaryMin, sj.salaryMax, sj.salaryType);
                 return (
                   <Link
                     key={sj.id}
@@ -1058,7 +845,7 @@ export default function JobDetailPageClient({ id: idProp, initialJob }: { id: st
                         <div className="flex items-center gap-2 mt-1.5 text-[10px] text-gray-400">
                           <span className="flex items-center gap-0.5"><MapPin size={9} /> {sj.district}</span>
                           <span className="px-1.5 py-0.5 rounded-full bg-blue-50 text-blue-600 font-semibold">
-                            {(sj.jobType || 'full_time').replace('_', ' ')}
+                            {sj.jobType.replaceAll('_', ' ')}
                           </span>
                         </div>
                       </div>

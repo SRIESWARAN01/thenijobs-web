@@ -5,53 +5,13 @@ import { verifyAdminAuth } from '@/lib/api/adminAuth';
 import { safeReadRequestBody } from '@/lib/api/safeResponse';
 
 /**
- * Fallback admin UID verification for development or token inspection.
- */
-async function checkAdmin(req: NextRequest): Promise<{ authorized: boolean; uid: string; error?: string }> {
-  const authHeader = req.headers.get('authorization');
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return { authorized: false, uid: '', error: 'Admin authorization required' };
-  }
-  const token = authHeader.split('Bearer ')[1]?.trim();
-  if (!token) return { authorized: false, uid: '', error: 'Token missing' };
-
-  // 1. Try standard Firebase token verification
-  try {
-    const authResult = await verifyAdminAuth(req);
-    if (authResult.authorized) {
-      return { authorized: true, uid: authResult.uid };
-    }
-  } catch {
-    // continue to fallback check
-  }
-
-  // 2. Direct UID verification in users collection (for server-side / test calls)
-  try {
-    const db = getAdminFirestore();
-    const userDoc = await db.collection('users').doc(token).get();
-    if (userDoc.exists) {
-      const role = userDoc.data()?.role;
-      if (role === 'admin' || role === 'super_admin') {
-        return { authorized: true, uid: token };
-      }
-    }
-  } catch (err: any) {
-    console.warn('[Admin Subscriptions API] Auth check error:', err?.message || err);
-  }
-
-  return { authorized: false, uid: '', error: 'Unauthorized: Admin role required' };
-}
-
-/**
  * GET /api/admin/subscriptions
  * Returns subscriptions joined with verified company details, calculated balances, and duplicate detection.
  */
 export async function GET(req: NextRequest) {
   try {
-    const authCheck = await checkAdmin(req);
-    if (!authCheck.authorized) {
-      return NextResponse.json({ success: false, error: authCheck.error }, { status: 401 });
-    }
+    const authCheck = await verifyAdminAuth(req);
+    if (!authCheck.authorized) return authCheck.response;
 
     const db = getAdminFirestore();
     const [subSnap, compSnap, paySnap] = await Promise.all([
@@ -162,10 +122,8 @@ export async function GET(req: NextRequest) {
  */
 export async function POST(req: NextRequest) {
   try {
-    const authCheck = await checkAdmin(req);
-    if (!authCheck.authorized) {
-      return NextResponse.json({ success: false, error: authCheck.error }, { status: 401 });
-    }
+    const authCheck = await verifyAdminAuth(req);
+    if (!authCheck.authorized) return authCheck.response;
 
     const body = await safeReadRequestBody<any>(req, {});
     const { companyId, plan = 'standard', notes = 'Admin renewal' } = body;
@@ -312,10 +270,8 @@ export async function POST(req: NextRequest) {
  */
 export async function PATCH(req: NextRequest) {
   try {
-    const authCheck = await checkAdmin(req);
-    if (!authCheck.authorized) {
-      return NextResponse.json({ success: false, error: authCheck.error }, { status: 401 });
-    }
+    const authCheck = await verifyAdminAuth(req);
+    if (!authCheck.authorized) return authCheck.response;
 
     const body = await safeReadRequestBody<any>(req, {});
     const { subscriptionId, updates } = body;
@@ -380,10 +336,8 @@ export async function PATCH(req: NextRequest) {
  */
 export async function DELETE(req: NextRequest) {
   try {
-    const authCheck = await checkAdmin(req);
-    if (!authCheck.authorized) {
-      return NextResponse.json({ success: false, error: authCheck.error }, { status: 401 });
-    }
+    const authCheck = await verifyAdminAuth(req, 'super_admin');
+    if (!authCheck.authorized) return authCheck.response;
 
     const { searchParams } = new URL(req.url);
     const subscriptionId = searchParams.get('id');

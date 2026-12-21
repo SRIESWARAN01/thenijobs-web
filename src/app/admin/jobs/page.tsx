@@ -11,8 +11,8 @@ import {
   ActionMenu, DataTable, ViewToggle, useViewMode,
   type ActionItem, type Column,
 } from '@/components/dashboard';
-import { useAuth } from '@/hooks/useAuth';
-import { approveJob, rejectJob, deleteDocument, updateDocument } from '@/lib/firebase/firestoreService';
+import { approveJob, rejectJob, moderateJob, updateDocument } from '@/lib/firebase/firestoreService';
+import { formatJobDate, isJobExpired, jobDeadline } from '@/lib/seo/expiredJobUtils';
 import { useToast } from '@/contexts/ToastContext';
 import Link from 'next/link';
 
@@ -51,6 +51,8 @@ interface JobDoc {
   createdAt?: any;
   deadline?: any;
   expiryDate?: any;
+  archived?: boolean;
+  approval_status?: string;
   rejectionReason?: string;
   reportReason?: string;
 }
@@ -87,9 +89,9 @@ const CATEGORIES = ['All Categories', 'IT & Software', 'Marketing', 'Sales', 'He
 const DISTRICTS = ['All Districts', 'Theni', 'Madurai', 'Dindigul', 'Chennai', 'Coimbatore', 'Trichy', 'Salem'];
 
 export default function AdminJobsPage() {
-  const { user: currentUser } = useAuth();
   const toast = useToast();
-  const { data: jobs, loading } = useCollection<JobDoc>('jobs');
+  const { data: allJobs, loading } = useCollection<JobDoc>('jobs');
+  const jobs = allJobs.filter(job => !job.archived);
   const { data: companies } = useCollection<any>('companies');
   const { data: applications = [] } = useCollection<any>('applications');
 
@@ -132,34 +134,22 @@ export default function AdminJobsPage() {
   // Details modal
   const [inspectingJob, setInspectingJob] = useState<JobDoc | null>(null);
 
-  const isActive = (job: JobDoc) =>
-    job.isActive === true && job.status === 'active' && job.approvalStatus !== 'pending' && job.approvalStatus !== 'rejected';
+  const isActive = (job: JobDoc) => !isJobExpired(job).isExpired;
   
   const getStatus = (job: JobDoc) => {
-    if (job.status === 'expired') return 'expired';
-    if (job.deadline) {
-      try {
-        let d: Date | null = null;
-        if (typeof job.deadline === 'string' && job.deadline.includes('/')) {
-          const parts = job.deadline.split('/');
-          d = new Date(Number(parts[2]), Number(parts[1]) - 1, Number(parts[0]));
-        } else {
-          d = typeof job.deadline === 'string' ? new Date(job.deadline) : (job.deadline?.toDate ? job.deadline.toDate() : new Date(job.deadline));
-        }
-        if (d && !isNaN(d.getTime()) && d < new Date()) return 'expired';
-      } catch {}
-    }
-    if (job.status === 'rejected' || job.approvalStatus === 'rejected') return 'rejected';
+    if ([job.status, job.approvalStatus, job.approval_status].includes('rejected')) return 'rejected';
     if (job.status === 'draft' || job.approvalStatus === 'draft') return 'draft';
-    if (job.status === 'pending' || job.approvalStatus === 'pending' || job.isActive === false) return 'pending';
-    if (job.status === 'active' || job.isActive === true) return 'active';
-    return job.status || 'pending';
+    if (job.status === 'paused' || job.status === 'closed') return job.status;
+    if ([job.status, job.approvalStatus, job.approval_status].includes('pending')) return 'pending';
+    const deadline = jobDeadline(job);
+    if (job.status === 'expired' || (deadline && deadline < new Date())) return 'expired';
+    return isActive(job) ? 'active' : 'pending';
   };
 
   const getCompanyContact = (job: JobDoc) => {
     const comp = companies?.find(c => c.id === job.companyId || c.name === job.companyName);
-    const phone = job.phone || comp?.phone || '9360519460';
-    const whatsapp = job.whatsapp || comp?.whatsapp || comp?.phone || '9360519460';
+    const phone = String(job.phone || comp?.phone || '');
+    const whatsapp = String(job.whatsapp || comp?.whatsapp || comp?.phone || '');
     return {
       phone: phone.replace(/[^0-9+]/g, ''),
       whatsapp: whatsapp.replace(/[^0-9]/g, ''),
@@ -170,7 +160,7 @@ export default function AdminJobsPage() {
     const company = job.companyName || job.company || '';
     const matchSearch = job.title.toLowerCase().includes(searchQuery.toLowerCase()) || company.toLowerCase().includes(searchQuery.toLowerCase());
     const status = getStatus(job);
-    const isExpiredJob = status === 'expired' || job.status === 'expired' || (!job.isActive && status !== 'pending' && status !== 'rejected');
+    const isExpiredJob = status === 'expired';
     let matchTab = activeTab === 'All';
     if (activeTab === 'Featured') matchTab = !!job.isFeatured;
     else if (activeTab === 'Active') matchTab = status === 'active';
@@ -204,21 +194,7 @@ export default function AdminJobsPage() {
         return;
       }
 
-      await approveJob(job.id, currentUser?.uid || 'admin');
-
-      // If job was expired, automatically extend deadline by 30 days
-      const status = getStatus(job);
-      if (status === 'expired' || job.status === 'expired') {
-        const newDeadline = new Date();
-        newDeadline.setDate(newDeadline.getDate() + 30);
-        const deadlineStr = newDeadline.toISOString().split('T')[0];
-        await updateDocument('jobs', job.id, {
-          deadline: deadlineStr,
-          expiryDate: deadlineStr,
-          isActive: true,
-          status: 'active',
-        });
-      }
+      await approveJob(job.id);
 
       toast.success('Job Approved & Activated! 🚀', `"${job.title}" is now live on THENIJOBS.`);
 
@@ -235,7 +211,7 @@ export default function AdminJobsPage() {
     }
   };
 
-  const doRenewJob = async (job: JobDoc, days = 30) => {
+  const doRenewJob = async (job: JobDoc) => {
     setActionLoading(job.id);
     try {
       const comp = companies?.find(c => c.id === job.companyId || c.name === job.companyName);
@@ -258,22 +234,13 @@ export default function AdminJobsPage() {
         return;
       }
 
-      const newDeadline = new Date();
-      newDeadline.setDate(newDeadline.getDate() + days);
-      const deadlineStr = newDeadline.toISOString().split('T')[0];
-      await updateDocument('jobs', job.id, {
-        status: 'active',
-        isActive: true,
-        approvalStatus: 'approved',
-        deadline: deadlineStr,
-        expiryDate: deadlineStr,
-        updatedAt: new Date(),
-      });
-      toast.success(`Job Renewed for ${days} Days! 🚀`, `"${job.title}" is now active and live on THENIJOBS.`);
+      const result = await moderateJob(job.id, 'renew');
+      const newDeadline = formatJobDate(result.deadline);
+      toast.success('Job renewed for 30 days', `"${job.title}" is now live until ${newDeadline}.`);
 
       const { whatsapp } = getCompanyContact(job);
       if (whatsapp) {
-        const msg = `🎉 *THENIJOBS Listing Renewed!*\n\nHello *${job.companyName || 'Employer'}*,\n\nYour job opening *"${job.title}"* has been renewed by Admin and is now LIVE on THENIJOBS until *${newDeadline.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}*.\n\nManage applicants: https://www.thenijobs.com/employer/jobs`;
+        const msg = `🎉 *THENIJOBS Listing Renewed!*\n\nHello *${job.companyName || 'Employer'}*,\n\nYour job opening *"${job.title}"* has been renewed by Admin and is now LIVE on THENIJOBS until *${newDeadline}*.\n\nManage applicants: https://www.thenijobs.com/employer/jobs`;
         window.open(`https://wa.me/${whatsapp}?text=${encodeURIComponent(msg)}`, '_blank');
       }
     } catch (e: any) {
@@ -298,7 +265,7 @@ export default function AdminJobsPage() {
 
     setActionLoading(rejectingJob.id);
     try {
-      await rejectJob(rejectingJob.id, currentUser?.uid || 'admin', rejectionReason.trim());
+      await rejectJob(rejectingJob.id, rejectionReason.trim());
       toast.info('Job Posting Rejected', `Reason saved for ${rejectingJob.title}`);
 
       if (sendOnWhatsApp) {
@@ -331,13 +298,14 @@ export default function AdminJobsPage() {
     }
   };
 
-  const doDelete = async (id: string) => {
-    if (!window.confirm('Delete this job posting permanently?')) return;
+  const doArchive = async (id: string) => {
+    if (!window.confirm('Remove this listing from public view and retain its application history?')) return;
     setActionLoading(id);
     try {
-      await deleteDocument('jobs', id);
-      toast.info('Job listing removed.');
+      await moderateJob(id, 'archive');
+      toast.info('Job listing archived.');
     } catch (e) {
+      toast.error('Could not archive the job.');
       console.error(e);
     } finally {
       setActionLoading(null);
@@ -350,7 +318,7 @@ export default function AdminJobsPage() {
   const draftCount = jobs.filter(j => j.status === 'draft' || getStatus(j) === 'draft').length;
   const rejectedCount = jobs.filter(j => getStatus(j) === 'rejected').length;
   const featuredCount = jobs.filter(j => j.isFeatured).length;
-  const expiredCount = jobs.filter(j => j.status === 'expired' || getStatus(j) === 'expired' || (!j.isActive && getStatus(j) !== 'pending' && getStatus(j) !== 'rejected')).length;
+  const expiredCount = jobs.filter(j => getStatus(j) === 'expired').length;
 
   const overdueApplications = applications.filter((a: any) => {
     const isPending = a.status === 'applied' || a.status === 'under_review' || !a.status;
@@ -696,10 +664,10 @@ export default function AdminJobsPage() {
                 icon: RefreshCw,
                 tone: 'success',
                 separatorBefore: true,
-                onClick: () => doRenewJob(job, 30),
+                onClick: () => doRenewJob(job),
               });
               if (whatsapp) {
-                const renewMsg = `📢 *THENIJOBS Admin — Subscription Renewal*\n\nHello *${job.companyName || 'Employer'}*,\n\nYour job listing *"${job.title}"* has expired because your subscription plan has ended.\n\n✅ To *repost this job and continue hiring*, please renew your THENIJOBS subscription.\n\n💬 Reply to this message to choose a plan and get reactivated instantly!\n\n🔗 https://www.thenijobs.com/employer/billing`;
+                const renewMsg = `Hello ${job.companyName || 'Employer'}, the deadline for "${job.title}" on THENIJOBS has passed. Please confirm whether you’re still hiring and would like to renew the listing.`;
                 items.push({
                   label: 'WhatsApp: Ask Employer to Renew',
                   icon: MessageCircle,
@@ -722,7 +690,7 @@ export default function AdminJobsPage() {
               separatorBefore: true,
               onClick: () => doToggleFeatured(job.id, job.isFeatured),
             });
-            items.push({ label: 'Delete listing', icon: Trash2, tone: 'danger', separatorBefore: true, onClick: () => doDelete(job.id) });
+            items.push({ label: 'Archive listing', icon: Trash2, tone: 'danger', separatorBefore: true, onClick: () => doArchive(job.id) });
             return <ActionMenu label={`Actions for ${job.title}`} items={items} />;
           }}
         />

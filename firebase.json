@@ -9,6 +9,12 @@
   "database": {
     "rules": "database.rules.json"
   },
+  "emulators": {
+    "auth": { "host": "127.0.0.1", "port": 19099 },
+    "firestore": { "host": "127.0.0.1", "port": 18080 },
+    "storage": { "host": "127.0.0.1", "port": 19199 },
+    "ui": { "enabled": false }
+  },
   "hosting": {
     "site": "thenijobs-9f01d",
     "public": "out",

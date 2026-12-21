@@ -7,18 +7,26 @@ function xmlUrl(value: string): string {
     .replaceAll('"', '&quot;').replaceAll("'", '&apos;');
 }
 
-function publicImage(value: string): string[] {
+export function publicMediaUrl(value?: string): string | undefined {
+  if (!value) return;
   try {
     const image = new URL(value);
-    if (!['http:', 'https:'].includes(image.protocol) || image.username || image.password) return [];
+    if (!['http:', 'https:'].includes(image.protocol) || image.username || image.password) return;
+    if (image.origin === 'https://firebasestorage.googleapis.com') {
+      // Only publicly readable company paths in storage.rules can be used
+      // without a bearer token. Never try to publish proofs or resumes.
+      const path = decodeURIComponent(image.pathname);
+      if (!/^\/v0\/b\/[^/]+\/o\/companies\/[^/]+\/(?:logo|cover|gallery|founder|products|services)\/[^/]+$/.test(path)) return;
+      image.searchParams.delete('token');
+    }
     // Download tokens and temporary signed links do not belong in a public feed.
     for (const key of image.searchParams.keys()) {
-      if (/^(?:token|access_token|key|signature|sig|x-goog-.+|x-amz-.+)$/i.test(key)) return [];
+      if (/^(?:token|access_token|key|signature|sig|x-goog-.+|x-amz-.+)$/i.test(key)) return;
     }
     image.hash = '';
-    return [xmlUrl(image.href)];
+    return image.href;
   } catch {
-    return [];
+    return;
   }
 }
 
@@ -35,7 +43,10 @@ export function prepareSitemap(entries: MetadataRoute.Sitemap): MetadataRoute.Si
     if (page.origin !== 'https://www.thenijobs.com' || page.username || page.password ||
         page.search || page.hash || page.href.length >= 2048 || seen.has(page.href)) continue;
     seen.add(page.href);
-    const publicImages = images?.flatMap(publicImage);
+    const publicImages = images?.flatMap(value => {
+      const image = publicMediaUrl(value);
+      return image ? [xmlUrl(image)] : [];
+    });
     result.push({
       ...fields,
       url: xmlUrl(page.href),

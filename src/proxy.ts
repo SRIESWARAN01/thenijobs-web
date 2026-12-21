@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
+import { getPublicJobCanonicalSlugById } from '@/lib/firebase/firestoreServer';
 
 /**
  * THENIJOBS — Edge Canonical Domain Redirection Middleware
@@ -12,15 +13,10 @@ import type { NextRequest } from 'next/server';
  * Requests arriving at www.thenijobs.com must NEVER redirect back to apex thenijobs.com,
  * as Vercel's edge already 308-redirects apex to www, which would cause an infinite ERR_TOO_MANY_REDIRECTS loop.
  */
-export function proxy(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   // Respect Vercel forwarded host header if present, falling back to Host header
   const rawHost = request.headers.get('x-forwarded-host') || request.headers.get('host') || '';
   const hostname = rawHost.split(':')[0].toLowerCase();
-
-  // If already on the authoritative canonical domain, do not redirect
-  if (hostname === 'www.thenijobs.com') {
-    return NextResponse.next();
-  }
 
   // Alias and apex domains that must permanently 301-redirect to canonical https://www.thenijobs.com
   const isAliasHost =
@@ -36,6 +32,16 @@ export function proxy(request: NextRequest) {
     return NextResponse.redirect(url, 301);
   }
 
+  // Resolve Firestore document IDs before the page's loading boundary sends a 200.
+  const jobId = /^\/jobs\/([a-z0-9]{20}|[a-f0-9]{64})\/?$/i.exec(request.nextUrl.pathname)?.[1];
+  if (jobId && (request.method === 'GET' || request.method === 'HEAD')) {
+    const slug = await getPublicJobCanonicalSlugById(jobId);
+    if (slug && slug !== jobId) {
+      const url = request.nextUrl.clone();
+      url.pathname = `/jobs/${encodeURIComponent(slug)}`;
+      return NextResponse.redirect(url, 308);
+    }
+  }
   return NextResponse.next();
 }
 

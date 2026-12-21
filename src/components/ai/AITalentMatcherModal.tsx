@@ -4,8 +4,7 @@ import { useState } from 'react';
 import { Sparkles, X, Search, UserCheck, Loader2, ShieldCheck } from 'lucide-react';
 import { requestAIService } from '@/lib/ai/aiClient';
 import { useAuth } from '@/hooks/useAuth';
-import { db } from '@/lib/firebase/config';
-import { collection, getDocs, limit, query } from 'firebase/firestore';
+import { sessionHeaders } from '@/lib/api/sessionHeaders';
 
 interface CandidateMatch {
   name: string;
@@ -41,14 +40,13 @@ export default function AITalentMatcherModal({ isOpen, onClose }: { isOpen: bool
       });
 
       // 2. Fetch real seeker profiles from Firestore
-      const seekersRef = collection(db, 'seekerProfiles');
-      const q = query(seekersRef, limit(30));
-      const snapshot = await getDocs(q);
+      const response = await fetch('/api/talent', { headers: await sessionHeaders() });
+      if (!response.ok) throw new Error('Talent search is unavailable for this account.');
+      const { candidates } = await response.json();
 
       const matches: CandidateMatch[] = [];
 
-      snapshot.docs.forEach(docSnap => {
-        const data = docSnap.data();
+      candidates.slice(0, 50).forEach((data: any) => {
         if (!data.name) return;
 
         const candidateSkills: string[] = (data.skills || []).map((s: any) =>

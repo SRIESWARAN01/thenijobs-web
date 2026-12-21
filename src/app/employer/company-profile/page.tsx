@@ -1,15 +1,12 @@
 'use client';
 
 import { Loader2 } from 'lucide-react';
-import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/contexts/ToastContext';
 import { useEmployerCompany } from '@/hooks/useEmployerCompany';
-import { createDocument, updateDocument } from '@/lib/firebase/firestoreService';
-import { getUniqueCompanySlug, reserveCompanySlug, linkUserToCompany } from '@/lib/company/companyResolver';
+import { saveCompanyProfile } from '@/lib/company/saveCompanyProfile';
 import CompanyProfileEditor, { type CompanyProfileEditorSaveFields } from '@/components/company/editor/CompanyProfileEditor';
 
 export default function CompanyProfilePage() {
-  const { user } = useAuth();
   const toast = useToast();
   const { company: resolvedCompany, loading: companyLoading } = useEmployerCompany();
 
@@ -24,33 +21,8 @@ export default function CompanyProfilePage() {
 
   const handleSave = async (docData: CompanyProfileEditorSaveFields) => {
     try {
-      if (resolvedCompany?.id) {
-        await updateDocument('companies', resolvedCompany.id, { ...docData, updatedAt: new Date() });
-        if (resolvedCompany.verificationStatus === 'rejected') {
-          toast.success('Profile updated! Please contact support or wait for admin to re-review your listing.');
-        } else {
-          toast.success('Company profile updated successfully!');
-        }
-      } else {
-        const uniqueSlug = await getUniqueCompanySlug(docData.name || 'company', docData.district);
-        const createdId = await createDocument('companies', {
-          ...docData,
-          slug: uniqueSlug,
-          ownerId: user?.uid,
-          ownerEmail: user?.email ? user.email.toLowerCase().trim() : '',
-          verificationStatus: 'pending',
-          isActive: false,
-          viewCount: 0,
-          updatedAt: new Date(),
-        });
-
-        if (user?.uid && createdId) {
-          await reserveCompanySlug(uniqueSlug, createdId, user.uid, user.email);
-          await linkUserToCompany(user.uid, createdId);
-        }
-
-        toast.success('Company profile created successfully! It is currently pending admin approval.');
-      }
+      const saved = await saveCompanyProfile(docData, resolvedCompany?.id);
+      toast.success(saved.status === 'verified' ? 'Company profile updated.' : 'Company profile saved and awaiting approval.');
     } catch (err: any) {
       console.error('Error saving company profile:', err);
       toast.error('Failed to save company profile: ' + (err.message || ''));

@@ -1,827 +1,416 @@
-import crypto from 'crypto';
-import { getAdminFirestore, getServiceAccountCredentials } from './firebaseAdmin';
-import { assignNextBillingSlogan, getDeterministicBillingSlogan } from '@/lib/billing/sloganService';
-import { ALL_VALID_PLAN_PRICES, SUBSCRIPTION_PLANS } from '@/lib/constants';
-import type { ReceiptData } from '@/lib/pdf/receiptGenerator';
+import type { DocumentData } from 'firebase-admin/firestore';
+import {
+  AI_CONNECTION_FEE_INR, ALL_VALID_PLAN_PRICES, SEEKER_PUBLIC_PROFILE_FEE_INR,
+  URGENT_HIRING_DURATION_HOURS, VALID_URGENT_FEES,
+} from '@/lib/constants';
+import { isDocumentId } from '@/lib/api/session';
+import { BUSINESS_OWNER_ROLES, canManageCompanyJobs, isApprovedCompany, isBillingAccountBlocked } from '@/lib/business/companyAccess';
+import { getDeterministicBillingSlogan } from '@/lib/billing/sloganLibrary';
+import { isJobExpired, PUBLIC_JOB_STATUSES } from '@/lib/seo/expiredJobUtils';
+import { toDate } from '@/lib/firestoreTime';
+import { detectTalukFromJob, dispatchTalukWhatsAppBroadcast, generateUrgentJobWhatsAppBroadcast } from '@/lib/urgentJobBroadcast';
 import { sendAdminPaymentWhatsAppAlert } from '@/lib/notifications/adminWhatsAppAlert';
+import type { ReceiptData } from '@/lib/pdf/receiptGenerator';
+import { getAdminFirestore } from './firebaseAdmin';
+import { createGatewayOrder, fetchRazorpayPayment, PaymentError, type PaymentPurpose, type RazorpayPayment } from './razorpay';
+import { getSubscriptionCatalog } from './subscriptionCatalog';
 
-export interface VerifyPaymentInput {
+type OrderInput = { planSlug?: unknown; companyId?: unknown; amount?: unknown; fee?: unknown; jobId?: unknown };
+
+interface CheckoutOrder {
+  version: 1;
+  purpose: PaymentPurpose;
+  userId: string;
+  companyId: string;
+  jobId: string;
+  planSlug: string;
+  planName: string;
+  amountPaise: number;
+  currency: 'INR';
+  mode: 'test' | 'live';
+  createdAt: Date;
+  paymentId?: string;
+}
+
+const paymentPlanNames = {
+  'seeker-public-profile': 'Public Profile — 1 Year',
+  'ai-connection-fee': 'AI Connection',
+  'urgent-badge': '48-Hour Urgent Hiring Spotlight',
+};
+
+const dateFormat = new Intl.DateTimeFormat('en-IN', {
+  timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric',
+});
+const dateTimeFormat = new Intl.DateTimeFormat('en-IN', {
+  timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
+});
+
+function isSeekerPlan(plan: string): boolean {
+  return plan === 'seeker_pro' || plan === 'seeker-premium';
+}
+
+function isPublicJob(job: DocumentData): boolean {
+  return PUBLIC_JOB_STATUSES.includes(job.status) && !isJobExpired(job).isExpired;
+}
+
+export async function createCheckoutOrder(uid: string, purpose: PaymentPurpose, input: OrderInput) {
+  const db = getAdminFirestore();
+  const user = (await db.collection('users').doc(uid).get()).data();
+  if (!user || isBillingAccountBlocked(user)) throw new PaymentError(403, 'This account cannot start checkout.');
+
+  let companyId = '';
+  let jobId = '';
+  let planSlug: string = purpose;
+  let planName: string;
+  let amount: number;
+
+  if (purpose === 'subscription') {
+    planSlug = typeof input.planSlug === 'string' ? input.planSlug.trim().toLowerCase().replace(/^subscription_/, '') : '';
+    if (isSeekerPlan(planSlug)) {
+      if (user.role !== 'job_seeker') throw new PaymentError(403, 'A job seeker account is required for this plan.');
+      amount = ALL_VALID_PLAN_PRICES[planSlug];
+      planName = 'Pro Candidate';
+    } else {
+      if (!BUSINESS_OWNER_ROLES.includes(user.role)) throw new PaymentError(403, 'A business owner account is required for this plan.');
+      const { plans } = await getSubscriptionCatalog();
+      const plan = plans.find((item) => item.slug === planSlug && item.isActive);
+      if (!plan || plan.price <= 0) throw new PaymentError(400, 'This plan is not available for checkout.');
+      amount = plan.price;
+      planName = plan.name;
+
+      if (input.companyId) {
+        if (!isDocumentId(input.companyId)) throw new PaymentError(400, 'Invalid company reference.');
+        companyId = input.companyId;
+      } else if (isDocumentId(user.companyId)) {
+        companyId = user.companyId;
+      } else {
+        const owned = await db.collection('companies').where('ownerId', '==', uid).limit(2).get();
+        if (owned.size > 1) throw new PaymentError(409, 'Select the company to bill before starting checkout.');
+        companyId = owned.docs[0]?.id ?? '';
+      }
+
+      if (companyId) {
+        const company = (await db.collection('companies').doc(companyId).get()).data();
+        if (!company || company.ownerId !== uid || isBillingAccountBlocked(company)) {
+          throw new PaymentError(403, 'Only the company owner can purchase its subscription.');
+        }
+      } else if (user.role !== 'business_owner') {
+        throw new PaymentError(409, 'Complete company registration before purchasing a subscription.');
+      }
+      if (user.subscriptionStatus === 'pending_admin_approval' && user.paymentStatus === 'paid') {
+        throw new PaymentError(409, 'A payment is already on record. Please wait for approval before paying again.');
+      }
+    }
+    if (input.amount !== undefined && input.amount !== amount) {
+      throw new PaymentError(409, `The current price is ₹${amount}. Refresh the plan page before checking out.`);
+    }
+  } else if (purpose === 'urgent-badge') {
+    if (!isDocumentId(input.jobId) || !VALID_URGENT_FEES.some((fee) => fee === Number(input.fee))) {
+      throw new PaymentError(400, 'Select a job and a valid spotlight tier.');
+    }
+    jobId = input.jobId;
+    const job = (await db.collection('jobs').doc(jobId).get()).data();
+    if (!job || !isDocumentId(job.companyId) || !isPublicJob(job)) {
+      throw new PaymentError(404, 'This job is not available for a spotlight.');
+    }
+    companyId = job.companyId;
+    const company = (await db.collection('companies').doc(companyId).get()).data();
+    if (!company || !canManageCompanyJobs(uid, user, company)) {
+      throw new PaymentError(403, 'You cannot purchase a spotlight for this job.');
+    }
+    amount = Number(input.fee);
+    planName = paymentPlanNames[purpose];
+  } else {
+    if (purpose === 'seeker-public-profile' && user.role !== 'job_seeker') {
+      throw new PaymentError(403, 'A job seeker account is required.');
+    }
+    amount = purpose === 'seeker-public-profile' ? SEEKER_PUBLIC_PROFILE_FEE_INR : AI_CONNECTION_FEE_INR;
+    planName = paymentPlanNames[purpose];
+  }
+
+  const amountPaise = Math.round(amount * 100);
+  if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0) throw new PaymentError(400, 'Invalid checkout amount.');
+  const gateway = await createGatewayOrder(amountPaise, { purpose, userId: uid, companyId, jobId, planSlug });
+  const order: CheckoutOrder = {
+    version: 1, purpose, userId: uid, companyId, jobId, planSlug, planName, amountPaise,
+    currency: 'INR', mode: gateway.mode, createdAt: new Date(),
+  };
+  await db.collection('orders').doc(gateway.orderId).create({
+    ...order, orderId: gateway.orderId, amount, status: 'created', updatedAt: order.createdAt,
+  });
+  return { ...gateway, amount, amountPaise, currency: order.currency, isRazorpay: true };
+}
+
+export function buildReceiptDataFromPayment(payment: DocumentData): ReceiptData {
+  const paidAt = toDate(payment.createdAt);
+  const startDate = toDate(payment.startDate);
+  const endDate = toDate(payment.expiryDate);
+  return {
+    receiptNo: payment.receiptNo || payment.receiptNumber || `THENI-REC-${String(payment.paymentId || '').slice(-6).toUpperCase()}`,
+    paymentId: payment.paymentId || '',
+    orderId: payment.orderId || '',
+    amount: Number(payment.amount) || 0,
+    planName: payment.planName || payment.plan || 'Payment',
+    planSlug: payment.plan || payment.purpose || '',
+    date: payment.date || (paidAt ? dateTimeFormat.format(paidAt) : ''),
+    startDate: payment.startDateStr || (startDate ? dateFormat.format(startDate) : ''),
+    expiryDate: payment.expiryDateStr || (endDate ? dateFormat.format(endDate) : ''),
+    billedTo: payment.companyName || payment.userName || '',
+    address: payment.companyAddress || '',
+    phone: payment.companyPhone || payment.userPhone || '',
+    email: payment.userEmail || '',
+    gst: payment.companyGst || '',
+    paymentMethod: payment.paymentMethod || 'Razorpay',
+    status: payment.activationStatus === 'active' || !payment.activationStatus ? 'PAID / ACTIVE' : 'PAID',
+    sloganId: payment.sloganId,
+    sloganText: payment.sloganText,
+    sloganLanguage: payment.sloganLanguage,
+    sloganCycle: payment.sloganCycle,
+  };
+}
+
+export function isOrderPayment(payment: RazorpayPayment, orderId: string, order: CheckoutOrder, mode: CheckoutOrder['mode']) {
+  return payment.order_id === orderId && payment.currency === order.currency &&
+    payment.amount === order.amountPaise && mode === order.mode;
+}
+
+function startAfter(previousEnd: unknown, now: Date): Date {
+  const end = toDate(previousEnd as Parameters<typeof toDate>[0]);
+  return end && end > now ? end : now;
+}
+
+export async function recordVerifiedPayment({
+  orderId, paymentId, uid, purpose, source,
+}: {
   orderId: string;
   paymentId: string;
-  signature?: string;
-  planSlug: string;
-  planName?: string;
-  amount: number;
-  companyId?: string;
-  companyName?: string;
-  companyAddress?: string;
-  companyPhone?: string;
-  companyGst?: string;
-  userId: string;
-  userName?: string;
-  userEmail?: string;
-  userPhone?: string;
-  paymentMethod?: string;
-  source?: 'client_verify' | 'webhook' | 'reconcile';
-}
+  uid?: string;
+  purpose?: PaymentPurpose;
+  source: 'client_verify' | 'webhook' | 'reconcile';
+}) {
+  const db = getAdminFirestore();
+  const orderRef = db.collection('orders').doc(orderId);
+  const paymentRef = db.collection('payments').doc(paymentId);
 
-export interface RazorpayPaymentEntity {
-  id: string;
-  order_id: string;
-  amount: number;
-  currency: string;
-  status: string;
-  method?: string;
-  email?: string;
-  contact?: string;
-  vpa?: string;
-  notes?: Record<string, any>;
-  created_at?: number;
-  acquirer_data?: Record<string, any>;
-  [key: string]: any;
-}
-
-/**
- * Fetch raw payment details directly from the Razorpay API.
- */
-export async function fetchRazorpayPayment(paymentId: string): Promise<RazorpayPaymentEntity | null> {
-  const key = process.env.RAZORPAY_KEY_ID || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID;
-  const secret = process.env.RAZORPAY_KEY_SECRET;
-
-  if (!key || !secret) {
-    console.error('[paymentAdminService] Razorpay API credentials are not configured.');
-    return null;
-  }
-
-  try {
-    const authHeader = 'Basic ' + Buffer.from(`${key}:${secret}`).toString('base64');
-    const res = await fetch(`https://api.razorpay.com/v1/payments/${paymentId}`, {
-      headers: { Authorization: authHeader },
-      cache: 'no-store',
-    });
-
-    if (!res.ok) {
-      console.warn(`[paymentAdminService] Razorpay API returned ${res.status} for payment ${paymentId}`);
-      return null;
+  function getOrder(data: DocumentData | undefined): CheckoutOrder {
+    if (data?.version !== 1 || (uid && data.userId !== uid) || (purpose && data.purpose !== purpose)) {
+      throw new PaymentError(404, 'Checkout order was not found.');
     }
-
-    return await res.json().catch(() => null);
-  } catch (err) {
-    console.error('[paymentAdminService] Error fetching Razorpay payment:', err);
-    return null;
-  }
-}
-
-/**
- * Verify HMAC SHA-256 signature from Razorpay checkout.
- */
-export function verifyRazorpaySignature(orderId: string, paymentId: string, signature: string): boolean {
-  const secret = process.env.RAZORPAY_KEY_SECRET;
-  if (!secret || !signature || !orderId || !paymentId) return false;
-
-  try {
-    const expected = crypto
-      .createHmac('sha256', secret)
-      .update(`${orderId}|${paymentId}`)
-      .digest('hex');
-
-    const expectedBuffer = Buffer.from(expected, 'utf8');
-    const signatureBuffer = Buffer.from(signature, 'utf8');
-
-    if (expectedBuffer.length !== signatureBuffer.length) {
-      return false;
+    if (data.paymentId && data.paymentId !== paymentId) {
+      throw new PaymentError(409, 'This order already has a recorded payment.');
     }
-
-    return crypto.timingSafeEqual(expectedBuffer, signatureBuffer);
-  } catch (err) {
-    console.error('[paymentAdminService] Signature verification exception:', err);
-    return false;
-  }
-}
-
-// Cached Google server clock offset in milliseconds
-let cachedClockOffsetMs: number | null = null;
-let lastOffsetFetchTime = 0;
-
-async function getGoogleClockOffsetMs(): Promise<number> {
-  const now = Date.now();
-  if (cachedClockOffsetMs !== null && now - lastOffsetFetchTime < 15 * 60 * 1000) {
-    return cachedClockOffsetMs;
+    return data as CheckoutOrder;
   }
 
-  for (const endpoint of ['https://oauth2.googleapis.com', 'https://www.google.com']) {
-    try {
-      const headRes = await fetch(endpoint, { method: 'HEAD', cache: 'no-store' });
-      const dateHeader = headRes.headers.get('date');
-      if (dateHeader) {
-        const googleServerTime = new Date(dateHeader).getTime();
-        if (!isNaN(googleServerTime)) {
-          cachedClockOffsetMs = googleServerTime - Date.now();
-          lastOffsetFetchTime = now;
-          return cachedClockOffsetMs;
-        }
-      }
-    } catch {
-      // try next endpoint
+  const order = getOrder((await orderRef.get()).data());
+  if (order.paymentId === paymentId) {
+    const receipt = (await paymentRef.get()).data();
+    if (receipt?.orderId === orderId && receipt.status === 'captured') {
+      return { status: 'captured' as const, alreadyProcessed: true, payment: receipt };
     }
   }
 
-  return cachedClockOffsetMs || 0;
-}
-
-/**
- * Fallback mechanism: gets a valid OAuth2 bearer token to write to Firestore via REST
- * with automated clock-skew correction.
- */
-async function getFallbackBearerToken(): Promise<string | null> {
-  const sa = getServiceAccountCredentials();
-  if (sa && sa.client_email && sa.private_key) {
-    try {
-      const offsetMs = await getGoogleClockOffsetMs();
-      const trueNowMs = Date.now() + offsetMs;
-      const nowSeconds = Math.floor(trueNowMs / 1000);
-      const iat = nowSeconds - 30;
-      const exp = iat + 3540; // 59 minutes total lifetime (strictly <= 3600s for Google OAuth2)
-
-      const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
-      const claimSet = Buffer.from(JSON.stringify({
-        iss: sa.client_email,
-        scope: 'https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/datastore',
-        aud: 'https://oauth2.googleapis.com/token',
-        exp,
-        iat,
-      })).toString('base64url');
-
-      const sign = crypto.createSign('RSA-SHA256');
-      sign.update(`${header}.${claimSet}`);
-      const signature = sign.sign(sa.private_key, 'base64url');
-      const jwt = `${header}.${claimSet}.${signature}`;
-
-      const res = await fetch('https://oauth2.googleapis.com/token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-          assertion: jwt,
-        }),
-      });
-
-      const d = await res.json().catch(() => ({}));
-      if (d?.access_token) return d.access_token;
-    } catch (jwtErr) {
-      console.warn('[paymentAdminService] Service account OAuth grant failed:', jwtErr);
-    }
+  const gateway = await fetchRazorpayPayment(paymentId);
+  if (!isOrderPayment(gateway.data, orderId, order, gateway.mode)) {
+    throw new PaymentError(409, 'The gateway payment does not match this order.');
   }
-
-  return null;
-}
-
-/**
- * Converts Firestore REST document fields to standard JS object.
- */
-function parseFirestoreRestFields(fields?: Record<string, any>): Record<string, any> {
-  if (!fields) return {};
-  const res: Record<string, any> = {};
-  for (const [k, v] of Object.entries(fields)) {
-    if (v.stringValue !== undefined) res[k] = v.stringValue;
-    else if (v.integerValue !== undefined) res[k] = parseInt(v.integerValue, 10);
-    else if (v.doubleValue !== undefined) res[k] = parseFloat(v.doubleValue);
-    else if (v.booleanValue !== undefined) res[k] = v.booleanValue;
-    else if (v.timestampValue !== undefined) res[k] = new Date(v.timestampValue);
-    else if (v.nullValue !== undefined) res[k] = null;
-    else res[k] = v;
+  if (gateway.data.status !== 'captured' && gateway.data.status !== 'failed') {
+    return { status: 'pending' as const };
   }
-  return res;
-}
-
-/**
- * Executes Firestore REST GET call as a secondary fail-safe.
- */
-export async function executeRestFirestoreGet(collection: string, docId: string): Promise<Record<string, any> | null> {
-  const token = await getFallbackBearerToken();
-  if (!token) return null;
-
-  const projectId = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || 'thenijobs-9f01d';
-  const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/${collection}/${docId}`;
-
-  try {
-    const res = await fetch(url, {
-      headers: { Authorization: `Bearer ${token}` },
-      cache: 'no-store',
-    });
-
-    if (res.ok) {
-      const data = await res.json().catch(() => ({}));
-      return parseFirestoreRestFields(data?.fields);
-    }
-  } catch (err) {
-    console.warn(`[paymentAdminService] REST get ${collection}/${docId} error:`, err);
-  }
-  return null;
-}
-
-/**
- * Executes Firestore REST PATCH call as a secondary fail-safe.
- */
-async function executeRestFirestorePatch(collection: string, docId: string, fields: Record<string, any>): Promise<boolean> {
-  const token = await getFallbackBearerToken();
-  if (!token) return false;
-
-  const projectId = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || 'thenijobs-9f01d';
-  const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/${collection}/${docId}`;
-
-  // Format JS values into Firestore REST format
-  const restFields: Record<string, any> = {};
-  for (const [k, v] of Object.entries(fields)) {
-    if (v === null || v === undefined) {
-      restFields[k] = { nullValue: null };
-    } else if (typeof v === 'string') {
-      restFields[k] = { stringValue: v };
-    } else if (typeof v === 'number') {
-      restFields[k] = Number.isInteger(v) ? { integerValue: v.toString() } : { doubleValue: v };
-    } else if (typeof v === 'boolean') {
-      restFields[k] = { booleanValue: v };
-    } else if (v instanceof Date) {
-      restFields[k] = { timestampValue: v.toISOString() };
-    } else if (Array.isArray(v)) {
-      restFields[k] = {
-        arrayValue: {
-          values: v.map((item) => ({ stringValue: typeof item === 'string' ? item : JSON.stringify(item) })),
-        },
-      };
-    } else if (typeof v === 'object') {
-      restFields[k] = { stringValue: JSON.stringify(v) };
-    }
-  }
-
-  try {
-    const res = await fetch(url, {
-      method: 'PATCH',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ fields: restFields }),
-    });
-
-    if (res.ok) {
-      return true;
-    }
-    const errText = await res.text();
-    console.error(`[paymentAdminService] REST patch failed (${res.status}):`, errText);
-    return false;
-  } catch (netErr) {
-    console.error('[paymentAdminService] REST patch network error:', netErr);
-    return false;
-  }
-}
-
-/**
- * Builds formatted ReceiptData ready for PDF generation and display.
- */
-export function buildReceiptDataFromPayment(p: Record<string, any>): ReceiptData {
-  const now = p.createdAt instanceof Date ? p.createdAt : (p.createdAt ? new Date(p.createdAt) : new Date());
-  const expiry = p.expiryDate instanceof Date ? p.expiryDate : (p.expiryDate ? new Date(p.expiryDate) : new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000));
-
-  const formattedStartDate = now.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
-  const formattedEndDate = expiry.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
-  const formattedDateTime = now.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-
-  return {
-    receiptNo: p.receiptNo || `THENI-REC-${(p.paymentId || '').replace(/[^a-zA-Z0-9]/g, '').slice(-6).toUpperCase()}`,
-    paymentId: p.paymentId || 'pay_verified',
-    orderId: p.orderId || '',
-    amount: Number(p.amount) || 0,
-    planName: p.planName || 'Standard Annual Plan',
-    planSlug: p.plan || p.planSlug || 'standard',
-    date: p.date || formattedDateTime,
-    startDate: p.startDateStr || formattedStartDate,
-    expiryDate: p.expiryDateStr || formattedEndDate,
-    billedTo: p.companyName || p.userName || 'Business Owner',
-    address: p.companyAddress || 'Theni District, Tamil Nadu',
-    phone: p.companyPhone || p.userPhone || '',
-    email: p.userEmail || '',
-    gst: p.companyGst || '',
-    paymentMethod: p.paymentMethod || 'Razorpay 256-Bit SSL (UPI / Cards)',
-    status: 'PAID / ACTIVE',
-    sloganId: p.sloganId,
-    sloganText: p.sloganText,
-    sloganLanguage: p.sloganLanguage || 'ta',
-    sloganCycle: p.sloganCycle || 1,
-  };
-}
-
-/**
- * Records a verified successful payment in Firestore.
- * Updates payments, subscriptions, companies, users, and seekerProfiles idempotently.
- */
-export async function recordVerifiedPayment(input: VerifyPaymentInput) {
-  const {
-    orderId,
-    paymentId,
-    planSlug,
-    planName,
-    amount,
-    companyId,
-    companyName,
-    companyAddress,
-    companyPhone,
-    companyGst,
-    userId,
-    userName,
-    userEmail,
-    userPhone,
-    paymentMethod,
-    source = 'client_verify',
-  } = input;
-
-  if (!orderId || !paymentId) {
-    throw new Error('Missing orderId or paymentId');
-  }
-
-  // 1. Fetch live Razorpay details for verification and metadata
-  const rpPayment = await fetchRazorpayPayment(paymentId);
-  const paymentMethodResolved = rpPayment?.method
-    ? (rpPayment.method === 'upi' ? `UPI (${rpPayment.vpa || 'Direct UPI'})` : rpPayment.method.toUpperCase())
-    : (paymentMethod || 'Razorpay 256-Bit SSL (UPI / Cards)');
-
-  // 2. Derive plan name and duration
-  const matchedPlan = SUBSCRIPTION_PLANS.find((p) => p.slug === planSlug);
-  const resolvedPlanName = planName || matchedPlan?.name || (planSlug === 'seeker_pro' ? 'Pro Candidate' : 'Standard Plan');
 
   const now = new Date();
-  const expiryDate = new Date();
-  if (planSlug === 'seeker_pro' || planSlug === 'seeker-premium') {
-    expiryDate.setMonth(now.getMonth() + 3); // 3 months for quarterly candidate pro
-  } else {
-    expiryDate.setFullYear(now.getFullYear() + 1); // 1 full year for annual business plans
-  }
-
-  const receiptNo = `THENI-REC-${paymentId.replace(/[^a-zA-Z0-9]/g, '').slice(-6).toUpperCase()}`;
-
-  // 3. Assign dynamic billing slogan based on billing model / plan
-  const resolvedModel = planSlug
-    ? (planSlug.startsWith('subscription_') ? planSlug : `subscription_${planSlug}`)
-    : 'subscription_standard';
-
-  let assignedSlogan: any = null;
-  try {
-    assignedSlogan = await assignNextBillingSlogan({
-      billingModel: resolvedModel,
-      seedFallback: orderId,
-    });
-  } catch (sErr) {
-    console.warn('[paymentAdminService] Slogan assignment fallback:', sErr);
-    assignedSlogan = getDeterministicBillingSlogan(orderId);
-  }
-
-  const sloganText = assignedSlogan?.sloganText || assignedSlogan?.text || 'வணிக வளர்ச்சிக்கு நம்பகமான களம்';
-  const sloganLanguage = assignedSlogan?.sloganLanguage || assignedSlogan?.language || 'ta';
-  const sloganId = assignedSlogan?.sloganId || assignedSlogan?.id || 'SLOGAN-TJ-01';
-  const sloganCycle = assignedSlogan?.sloganCycle || assignedSlogan?.cycle || 1;
-  const sloganCategory = assignedSlogan?.sloganCategory || 'business_growth';
-
-  const formattedStartDate = now.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
-  const formattedEndDate = expiryDate.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
-  const formattedDateTime = now.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-
-  // 4. Payment record payload
-  const paymentPayload = {
-    paymentId,
-    orderId,
-    receiptNo,
-    userId: userId || rpPayment?.notes?.userId || '',
-    userName: userName || rpPayment?.email || 'Customer',
-    userEmail: userEmail || rpPayment?.email || '',
-    userPhone: userPhone || rpPayment?.contact || '',
-    companyId: companyId || rpPayment?.notes?.companyId || '',
-    companyName: companyName || rpPayment?.notes?.companyName || 'Business',
-    companyAddress: companyAddress || '',
-    companyPhone: companyPhone || '',
-    companyGst: companyGst || '',
-    plan: planSlug,
-    planName: resolvedPlanName,
-    amount: amount || (rpPayment?.amount ? rpPayment.amount / 100 : 0),
-    currency: 'INR',
-    status: 'captured',
-    signatureVerified: true,
-    paymentMethod: paymentMethodResolved,
-    razorpayMethod: rpPayment?.method || '',
-    razorpayVpa: rpPayment?.vpa || '',
-    source,
-    startDate: now,
-    expiryDate,
-    startDateStr: formattedStartDate,
-    expiryDateStr: formattedEndDate,
-    date: formattedDateTime,
-    createdAt: now,
-    updatedAt: now,
-    // Slogan metadata
-    sloganId,
-    sloganText,
-    sloganLanguage,
-    sloganCycle,
-    sloganCategory,
-    billingModel: resolvedModel,
-  };
-
-  const subscriptionPayload = {
-    subscriptionId: `sub_${paymentId}`,
-    userId: userId || rpPayment?.notes?.userId || '',
-    companyId: companyId || rpPayment?.notes?.companyId || '',
-    plan: planSlug,
-    planName: resolvedPlanName,
-    status: 'active',
-    amount: amount || (rpPayment?.amount ? rpPayment.amount / 100 : 0),
-    startDate: now,
-    endDate: expiryDate,
-    autoRenew: false, // Manual annual renewal
-    paymentMethod: paymentMethodResolved,
-    paymentId,
-    orderId,
-    createdAt: now,
-    updatedAt: now,
-    sloganId,
-    sloganText,
-  };
-
-  const receiptData: ReceiptData = {
-    receiptNo,
-    paymentId,
-    orderId,
-    amount: paymentPayload.amount,
-    planName: resolvedPlanName,
-    planSlug,
-    date: formattedDateTime,
-    startDate: formattedStartDate,
-    expiryDate: formattedEndDate,
-    billedTo: paymentPayload.companyName || paymentPayload.userName || 'Business Owner',
-    address: paymentPayload.companyAddress || 'Theni District, Tamil Nadu',
-    phone: paymentPayload.companyPhone || paymentPayload.userPhone || '',
-    email: paymentPayload.userEmail || '',
-    gst: paymentPayload.companyGst || '',
-    paymentMethod: paymentMethodResolved,
-    status: 'PAID / ACTIVE',
-    sloganId,
-    sloganText,
-    sloganLanguage,
-    sloganCycle,
-  };
-
-  let writeSucceeded = false;
-
-  // Attempt 1: Standard Firebase Admin SDK write
-  try {
-    const db = getAdminFirestore();
-
-    // Check idempotency via Admin SDK with REST fallback
-    try {
-      const existingDoc = await db.collection('payments').doc(paymentId).get();
-      if (existingDoc.exists && existingDoc.data()?.status === 'captured') {
-        console.log(`[paymentAdminService] Payment ${paymentId} already recorded and captured.`);
-        const existingData = existingDoc.data()!;
-        return {
-          success: true,
-          alreadyProcessed: true,
-          paymentId,
-          orderId,
-          receiptNo: existingData.receiptNo || receiptNo,
-          amount: existingData.amount || amount,
-          planSlug: existingData.plan || planSlug,
-          planName: existingData.planName || resolvedPlanName,
-          startDate: existingData.startDateStr || formattedStartDate,
-          expiryDate: existingData.expiryDateStr || formattedEndDate,
-          slogan: {
-            sloganId: existingData.sloganId || sloganId,
-            sloganText: existingData.sloganText || sloganText,
-            sloganLanguage: existingData.sloganLanguage || sloganLanguage,
-            sloganCycle: existingData.sloganCycle || sloganCycle,
-          },
-          receiptData: buildReceiptDataFromPayment(existingData),
-          payment: existingData,
-        };
-      }
-    } catch {
-      // If Admin SDK gRPC threw (e.g. clock skew), check via REST fallback
-      const restExisting = await executeRestFirestoreGet('payments', paymentId);
-      if (restExisting && restExisting.status === 'captured') {
-        console.log(`[paymentAdminService] Payment ${paymentId} already recorded (found via REST).`);
-        return {
-          success: true,
-          alreadyProcessed: true,
-          paymentId,
-          orderId,
-          receiptNo: restExisting.receiptNo || receiptNo,
-          amount: restExisting.amount || amount,
-          planSlug: restExisting.plan || planSlug,
-          planName: restExisting.planName || resolvedPlanName,
-          startDate: restExisting.startDateStr || formattedStartDate,
-          expiryDate: restExisting.expiryDateStr || formattedEndDate,
-          slogan: {
-            sloganId: restExisting.sloganId || sloganId,
-            sloganText: restExisting.sloganText || sloganText,
-            sloganLanguage: restExisting.sloganLanguage || sloganLanguage,
-            sloganCycle: restExisting.sloganCycle || sloganCycle,
-          },
-          receiptData: buildReceiptDataFromPayment(restExisting),
-          payment: restExisting,
-        };
-      }
+  const result = await db.runTransaction(async (transaction) => {
+    const currentOrder = getOrder((await transaction.get(orderRef)).data());
+    if (!isOrderPayment(gateway.data, orderId, currentOrder, gateway.mode)) {
+      throw new PaymentError(409, 'The gateway payment does not match this order.');
     }
 
-    // 0. Update order status in orders collection
-    if (orderId) {
-      await db.collection('orders').doc(orderId).set({
-        orderId,
-        paymentId,
-        receiptNo,
-        status: 'paid',
-        paidAt: now,
-        updatedAt: now,
-      }, { merge: true });
+    const existingPayment = (await transaction.get(paymentRef)).data();
+    if (existingPayment && (existingPayment.orderId !== orderId || existingPayment.userId !== currentOrder.userId)) {
+      throw new PaymentError(409, 'Payment is already associated with a different order.');
+    }
+    if (existingPayment?.status === 'captured' || existingPayment?.status === 'paid') {
+      return { status: 'captured' as const, alreadyProcessed: true, payment: existingPayment };
     }
 
-    // 1. Write payments document (doc id = paymentId)
-    await db.collection('payments').doc(paymentId).set(paymentPayload, { merge: true });
-
-    // 2. Write subscriptions document
-    await db.collection('subscriptions').doc(`sub_${paymentId}`).set(subscriptionPayload, { merge: true });
-
-    // 3. Update company document if companyId is present (merge: true ensures non-existent docs don't throw NOT_FOUND)
-    const targetCompanyId = companyId || rpPayment?.notes?.companyId;
-    if (targetCompanyId) {
-      await db.collection('companies').doc(targetCompanyId).set({
-        subscriptionPlan: planSlug,
-        subscriptionStatus: 'active',
-        accountStatus: 'active',
-        websiteStatus: 'active',
-        paymentStatus: 'paid',
-        isPremium: true,
-        isActive: true,
-        subscriptionStartDate: now,
-        subscriptionEndDate: expiryDate,
-        updatedAt: now,
-      }, { merge: true });
+    const { userId, companyId, jobId, purpose, planSlug, planName, amountPaise, mode } = currentOrder;
+    const amount = amountPaise / 100;
+    const paymentMethod = gateway.data.method?.toUpperCase() || 'Razorpay';
+    const basePayment = {
+      orderId, paymentId, userId, companyId, jobId, purpose, plan: planSlug, planName,
+      amount, currency: currentOrder.currency, mode, paymentMethod, source,
+      updatedAt: now, createdAt: now,
+    };
+    if (gateway.data.status === 'failed') {
+      if (!existingPayment) transaction.create(paymentRef, { ...basePayment, status: 'failed' });
+      return { status: 'failed' as const };
     }
 
-    // 4. Update user document (merge: true ensures non-existent docs don't throw NOT_FOUND)
-    const targetUserId = userId || rpPayment?.notes?.userId;
-    if (targetUserId) {
-      let isAlreadyApproved = false;
-      try {
-        const uSnap = await db.collection('users').doc(targetUserId).get();
-        if (uSnap.exists && uSnap.data()?.approvalStatus === 'approved') {
-          isAlreadyApproved = true;
+    const userRef = db.collection('users').doc(userId);
+    const companyRef = companyId ? db.collection('companies').doc(companyId) : undefined;
+    const user = (await transaction.get(userRef)).data();
+    const company = companyRef ? (await transaction.get(companyRef)).data() : undefined;
+    const seekerPlan = isSeekerPlan(planSlug);
+    const needsSeeker = seekerPlan || purpose === 'seeker-public-profile';
+    const seekerRef = needsSeeker ? db.collection('seekerProfiles').doc(userId) : undefined;
+    const jobRef = jobId ? db.collection('jobs').doc(jobId) : undefined;
+    const seeker = seekerRef ? (await transaction.get(seekerRef)).data() : undefined;
+    const job = jobRef ? (await transaction.get(jobRef)).data() : undefined;
+    const receiptNo = `THENI-REC-${paymentId.slice(-6).toUpperCase()}`;
+    const businessPlan = purpose === 'subscription' && !seekerPlan;
+    let activationStatus = 'active';
+    let expiryDate: Date | null = null;
+    let startDate: Date | null = null;
+
+    if (!user || isBillingAccountBlocked(user) ||
+        (needsSeeker && user.role !== 'job_seeker') ||
+        (businessPlan && (!BUSINESS_OWNER_ROLES.includes(user.role) ||
+          (companyRef && (!company || company.ownerId !== userId || isBillingAccountBlocked(company)))))) {
+      activationStatus = 'needs_review';
+    } else if (businessPlan) {
+      if ((!company && user.approvalStatus !== 'approved') || (company && !isApprovedCompany(company))) {
+        if (user.paymentStatus === 'paid' && user.subscriptionStatus === 'pending_admin_approval') {
+          activationStatus = 'needs_review';
+        } else {
+          activationStatus = 'pending_admin_approval';
+          transaction.update(userRef, {
+            subscriptionPlan: planSlug, selectedPlan: planSlug, paymentStatus: 'paid', paidAt: now,
+            subscriptionStatus: 'pending_admin_approval', paymentId, paymentAmount: amount,
+            paymentReceiptNumber: receiptNo, updatedAt: now,
+          });
         }
-      } catch (err) {
-        console.warn('[paymentAdminService] Could not check existing approval status:', err);
-      }
-
-      const userUpdatePayload: Record<string, any> = {
-        subscriptionPlan: planSlug,
-        selectedPlan: planSlug,
-        paymentStatus: 'paid',
-        paidAt: now,
-        isPremium: true,
-        updatedAt: now,
-      };
-
-      if (isAlreadyApproved) {
-        userUpdatePayload.subscriptionStatus = 'active';
-        userUpdatePayload.accountStatus = 'active';
-        userUpdatePayload.planStartDate = now;
-        userUpdatePayload.planEndDate = expiryDate;
       } else {
-        // Business owner is waiting for mandatory Admin Approval!
-        userUpdatePayload.subscriptionStatus = 'pending_admin_approval';
-        userUpdatePayload.accountStatus = 'pending_approval';
-        userUpdatePayload.approvalStatus = 'pending';
+        const currentPlan = company?.subscriptionPlan ?? user.subscriptionPlan;
+        startDate = currentPlan === planSlug
+          ? startAfter(company?.subscriptionEndDate ?? user.planEndDate, now) : now;
+        expiryDate = new Date(startDate);
+        expiryDate.setUTCFullYear(expiryDate.getUTCFullYear() + 1);
+        const updates = {
+          subscriptionPlan: planSlug, subscriptionStatus: 'active', paymentStatus: 'paid',
+          accountStatus: 'active', subscriptionStartDate: now, subscriptionEndDate: expiryDate,
+          latestSubscriptionPaymentId: paymentId, isPremium: true, updatedAt: now,
+        };
+        if (companyRef) transaction.update(companyRef, { ...updates, websiteStatus: 'active' });
+        transaction.update(userRef, {
+          ...updates, selectedPlan: planSlug, paidAt: now, planStartDate: now, planEndDate: expiryDate,
+        });
       }
-
-      await db.collection('users').doc(targetUserId).set(userUpdatePayload, { merge: true });
-
-      // If job seeker plan
-      if (planSlug === 'seeker_pro' || planSlug === 'seeker-premium') {
-        await db.collection('seekerProfiles').doc(targetUserId).set({
-          isPremium: true,
-          premiumStartDate: now,
-          premiumEndDate: expiryDate,
-          updatedAt: now,
+    } else if (needsSeeker && seekerRef) {
+      startDate = startAfter(seekerPlan ? seeker?.premiumEndDate : seeker?.publicProfilePaidUntil, now);
+      expiryDate = new Date(startDate);
+      if (seekerPlan) {
+        expiryDate.setUTCMonth(expiryDate.getUTCMonth() + 3);
+        transaction.set(seekerRef, { isPremium: true, premiumStartDate: now, premiumEndDate: expiryDate, updatedAt: now }, { merge: true });
+        transaction.update(userRef, { isPremium: true, subscriptionPlan: planSlug, subscriptionStatus: 'active', updatedAt: now });
+      } else {
+        expiryDate.setUTCFullYear(expiryDate.getUTCFullYear() + 1);
+        transaction.set(seekerRef, {
+          isPortfolioPublic: true, publicProfilePaidUntil: expiryDate, publicProfilePaymentId: paymentId, updatedAt: now,
         }, { merge: true });
       }
+    } else if (purpose === 'ai-connection-fee') {
+      transaction.set(db.collection('aiConnections').doc(userId), {
+        feePaid: true, feePaidVia: 'razorpay', feePaidAt: now,
+      }, { merge: true });
+    } else if (jobRef && job && company && job.companyId === companyId &&
+        canManageCompanyJobs(userId, user, company) && isPublicJob(job)) {
+      startDate = startAfter(job.urgentUntil, now);
+      expiryDate = new Date(startDate.getTime() + URGENT_HIRING_DURATION_HOURS * 3_600_000);
+      transaction.update(jobRef, {
+        isUrgent: true, urgentUntil: expiryDate.toISOString(), urgentPurchasedAt: now.toISOString(),
+        urgentFeePaid: amount, urgentPaymentId: paymentId, urgentTier: amount === 149 ? 'super_spotlight' : 'standard_spotlight',
+        urgentDurationHours: URGENT_HIRING_DURATION_HOURS, updatedAt: now,
+      });
+    } else {
+      activationStatus = 'needs_review';
+    }
 
-      // 5. System notification
-      try {
-        await db.collection('notifications').add({
-          userId: targetUserId,
-          type: 'system',
-          title: 'Payment Confirmed! 🎉',
-          message: `Your ${resolvedPlanName} (₹${amount}) is active until ${formattedEndDate}.`,
-          read: false,
-          actionUrl: targetCompanyId ? '/employer/billing' : '/seeker/subscription',
-          createdAt: now,
-        });
-      } catch (nErr) {
-        console.warn('[paymentAdminService] Courtesy notification error (non-blocking):', nErr);
+    const billingModel = `subscription_${planSlug}`;
+    const slogan = getDeterministicBillingSlogan(orderId);
+    const shareableJob = purpose === 'urgent-badge' && expiryDate && job
+      ? {
+        id: jobId, title: job.title || 'Urgent Position', location: job.location || 'Theni',
+        companyName: job.companyName || company?.name || '', description: job.description || '',
+        district: job.district || '', salary: job.salary || '', salaryMin: job.salaryMin || 0,
+        salaryMax: job.salaryMax || 0, openings: job.openings || 0, jobType: job.jobType || '',
       }
-    }
+      : null;
+    const payment = {
+      ...basePayment, status: 'captured', activationStatus, receiptNo, startDate, expiryDate,
+      date: dateTimeFormat.format(now), startDateStr: startDate ? dateFormat.format(startDate) : '',
+      expiryDateStr: expiryDate ? dateFormat.format(expiryDate) : '',
+      companyName: company?.name || '', companyAddress: company?.address || '',
+      companyGst: company?.gstNumber || '', companyPhone: company?.phone || '',
+      userName: user?.displayName || user?.fullName || '', userEmail: user?.email || '',
+      userPhone: user?.phone || '', billingModel, sloganId: slogan.sloganId, sloganText: slogan.sloganText,
+      sloganLanguage: slogan.sloganLanguage, sloganCycle: slogan.sloganCycle, shareableJob,
+    };
 
-    writeSucceeded = true;
-    console.log(`[paymentAdminService] Successfully saved payment ${paymentId} via Firebase Admin SDK.`);
-  } catch (adminErr: any) {
-    console.warn('[paymentAdminService] Firebase Admin SDK direct write failed. Attempting REST fallback...', adminErr?.message || adminErr);
-  }
-
-  // Attempt 2: REST fallback if Admin SDK write did not succeed
-  if (!writeSucceeded) {
-    if (orderId) {
-      await executeRestFirestorePatch('orders', orderId, {
-        orderId,
-        paymentId,
-        receiptNo,
-        status: 'paid',
-        paidAt: now,
-        updatedAt: now,
+    transaction.set(paymentRef, payment, { merge: true });
+    transaction.update(orderRef, { status: 'paid', paymentId, receiptNo, paidAt: now, updatedAt: now });
+    if (purpose === 'subscription') {
+      transaction.create(db.collection('subscriptions').doc(`sub_${paymentId}`), {
+        subscriptionId: `sub_${paymentId}`, userId, companyId, companyName: payment.companyName,
+        plan: planSlug, planName, status: activationStatus, amount, currency: payment.currency,
+        paymentStatus: 'paid', paymentMethod, paymentId, orderId, receiptNo, autoRenew: false,
+        startDate, endDate: expiryDate, sloganId: payment.sloganId, sloganText: payment.sloganText,
+        createdAt: now, updatedAt: now,
       });
     }
-
-    const pSuccess = await executeRestFirestorePatch('payments', paymentId, paymentPayload);
-    const sSuccess = await executeRestFirestorePatch('subscriptions', `sub_${paymentId}`, subscriptionPayload);
-
-    const targetCompanyId = companyId || rpPayment?.notes?.companyId;
-    if (targetCompanyId) {
-      await executeRestFirestorePatch('companies', targetCompanyId, {
-        subscriptionPlan: planSlug,
-        subscriptionStatus: 'active',
-        accountStatus: 'active',
-        websiteStatus: 'active',
-        paymentStatus: 'paid',
-        isPremium: true,
-        isActive: true,
-        subscriptionStartDate: now,
-        subscriptionEndDate: expiryDate,
-        updatedAt: now,
+    if (user) {
+      transaction.create(db.collection('notifications').doc(`payment_${paymentId}`), {
+        userId, type: 'system', title: 'Payment confirmed',
+        message: activationStatus === 'active' ? `${planName} payment received.` : `${planName} payment received. Activation is awaiting review.`,
+        actionUrl: businessPlan ? '/employer/billing' : needsSeeker ? '/seeker/subscription' : '/profile',
+        read: false, createdAt: now,
       });
     }
-
-    const targetUserId = userId || rpPayment?.notes?.userId;
-    if (targetUserId) {
-      await executeRestFirestorePatch('users', targetUserId, {
-        subscriptionPlan: planSlug,
-        subscriptionStatus: 'active',
-        accountStatus: 'active',
-        paymentStatus: 'paid',
-        isPremium: true,
-        updatedAt: now,
-      });
-
-      if (planSlug === 'seeker_pro' || planSlug === 'seeker-premium') {
-        await executeRestFirestorePatch('seekerProfiles', targetUserId, {
-          isPremium: true,
-          premiumStartDate: now,
-          premiumEndDate: expiryDate,
-          updatedAt: now,
-        });
-      }
-    }
-
-    if (pSuccess && sSuccess) {
-      writeSucceeded = true;
-      console.log(`[paymentAdminService] Successfully saved payment ${paymentId} via REST fallback.`);
-    }
-  }
-
-  if (!writeSucceeded) {
-    throw new Error('Database write channels encountered an error while saving payment record.');
-  }
-
-  // Automated Admin WhatsApp alert notification
-  void sendAdminPaymentWhatsAppAlert({
-    companyName: companyName || (rpPayment?.notes?.companyName as string),
-    ownerName: userName || (rpPayment?.notes?.ownerName as string),
-    phone: userPhone || rpPayment?.contact,
-    email: userEmail || rpPayment?.email,
-    planName: resolvedPlanName,
-    amount: paymentPayload.amount,
-    paymentId,
-    date: now.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }),
-    status: 'SUCCESSFUL',
-  }).catch((alertErr) => {
-    console.warn('[paymentAdminService] Admin WhatsApp alert dispatch notice:', alertErr);
+    return { status: 'captured' as const, alreadyProcessed: false, payment };
   });
 
-  return {
-    success: true,
-    paymentId,
-    orderId,
-    receiptNo,
-    amount: paymentPayload.amount,
-    planSlug,
-    planName: resolvedPlanName,
-    startDate: formattedStartDate,
-    expiryDate: formattedEndDate,
-    slogan: {
-      sloganId,
-      sloganText,
-      sloganLanguage,
-      sloganCycle,
-    },
-    receiptData,
-    payment: paymentPayload,
-  };
+  if (result.status === 'captured' && !result.alreadyProcessed && order.mode === 'live') {
+    const { payment } = result;
+    if (payment.shareableJob && payment.amount === 149) {
+      await dispatchTalukWhatsAppBroadcast(payment.shareableJob, {
+        feePaid: payment.amount, userId: order.userId, paymentId,
+      }).catch(() => console.warn('[Checkout] Spotlight notification could not be dispatched.'));
+    }
+    if (order.purpose === 'subscription') {
+      await sendAdminPaymentWhatsAppAlert({
+        companyName: payment.companyName, ownerName: payment.userName, planName: order.planName,
+        amount: payment.amount, paymentId, date: payment.date, status: 'SUCCESSFUL',
+      }).catch(() => console.warn('[Checkout] Admin payment alert could not be dispatched.'));
+    }
+  }
+  return result;
 }
 
-/**
- * Checks whether an order or payment is recorded as captured in Firestore.
- * Automatically reconciles with Razorpay API if not yet in Firestore.
- */
-export async function getOrReconcilePaymentStatus(orderId?: string, paymentId?: string) {
-  if (!orderId && !paymentId) {
-    return { exists: false, isPaid: false };
-  }
-
-  // 1. Try querying Firestore
-  try {
-    const db = getAdminFirestore();
-
-    if (paymentId) {
-      const doc = await db.collection('payments').doc(paymentId).get();
-      if (doc.exists && doc.data()?.status === 'captured') {
-        const data = doc.data()!;
-        return {
-          exists: true,
-          isPaid: true,
-          payment: data,
-          receiptData: buildReceiptDataFromPayment(data),
-        };
-      }
-    }
-
-    if (orderId) {
-      const querySnapshot = await db
-        .collection('payments')
-        .where('orderId', '==', orderId)
-        .where('status', '==', 'captured')
-        .limit(1)
-        .get();
-
-      if (!querySnapshot.empty) {
-        const data = querySnapshot.docs[0].data();
-        return {
-          exists: true,
-          isPaid: true,
-          payment: data,
-          receiptData: buildReceiptDataFromPayment(data),
-        };
-      }
-    }
-  } catch (err) {
-    console.warn('[paymentAdminService] Firestore query error in getOrReconcilePaymentStatus:', err);
-  }
-
-  // 1b. Fallback to REST lookup if Admin SDK had connection/clock-skew issues
-  if (paymentId) {
-    const restDoc = await executeRestFirestoreGet('payments', paymentId);
-    if (restDoc && restDoc.status === 'captured') {
-      return {
-        exists: true,
-        isPaid: true,
-        payment: restDoc,
-        receiptData: buildReceiptDataFromPayment(restDoc),
-      };
-    }
-  }
-
-  // 2. If not yet found in Firestore, but paymentId is provided, check Razorpay API!
-  if (paymentId) {
-    console.log(`[paymentAdminService] Payment ${paymentId} not yet in Firestore. Checking Razorpay API...`);
-    const rpPayment = await fetchRazorpayPayment(paymentId);
-
-    if (rpPayment && (rpPayment.status === 'captured' || rpPayment.status === 'authorized')) {
-      console.log(`[paymentAdminService] Razorpay confirmed payment ${paymentId} is captured! Auto-reconciling...`);
-      const notes = rpPayment.notes || {};
-      const planSlug = notes.planSlug || 'standard';
-      const expectedPrice = ALL_VALID_PLAN_PRICES[planSlug] || (rpPayment.amount / 100);
-
-      const record = await recordVerifiedPayment({
-        orderId: rpPayment.order_id || orderId || '',
-        paymentId: rpPayment.id,
-        planSlug,
-        amount: expectedPrice,
-        userId: notes.userId || '',
-        companyId: notes.companyId || '',
-        source: 'reconcile',
-      });
-
-      return {
-        exists: true,
-        isPaid: true,
-        payment: record.payment,
-        receiptData: record.receiptData,
-        reconciled: true,
-      };
-    }
-  }
-
-  return { exists: false, isPaid: false };
+export function formatVerifiedPayment(payment: DocumentData) {
+  const receiptData = buildReceiptDataFromPayment(payment);
+  const target = payment.shareableJob;
+  const taluk = target ? detectTalukFromJob(target) : null;
+  const broadcastText = target ? generateUrgentJobWhatsAppBroadcast(target) : '';
+  return {
+    success: true,
+    isPaid: true,
+    status: 'captured',
+    activationStatus: payment.activationStatus || 'active',
+    paymentId: receiptData.paymentId,
+    orderId: receiptData.orderId,
+    receiptNo: receiptData.receiptNo,
+    amount: receiptData.amount,
+    planSlug: receiptData.planSlug,
+    planName: receiptData.planName,
+    startDate: receiptData.startDate,
+    expiryDate: receiptData.expiryDate,
+    receiptData,
+    ...(taluk && {
+      urgentUntil: toDate(payment.expiryDate)?.toISOString(),
+      channelName: taluk.channelName,
+      channelTamilName: taluk.channelTamilName,
+      channelUrl: taluk.channelUrl,
+      directWhatsAppShareUrl: `https://wa.me/?text=${encodeURIComponent(broadcastText)}`,
+      whatsAppBroadcastText: broadcastText,
+    }),
+  };
 }

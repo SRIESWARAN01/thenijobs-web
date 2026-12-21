@@ -1,15 +1,13 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import SeekerPortfolioClient from './SeekerPortfolioClient';
-import { getAllPublicSeekerPortfolioIdsServer, getPublicSeekerProfileServer } from '@/lib/firebase/firestoreServer';
+import { getPublicSeekerProfileServer } from '@/lib/firebase/firestoreServer';
+import { cache } from 'react';
+import { toJsonLdScript } from '@/lib/seo/jsonLd';
+import { generateBreadcrumbSchema } from '@/lib/seo/jobSchema';
 
-// Only seekers who opted in via isPortfolioPublic get a static page here — see
-// getAllPublicSeekerPortfolioIdsServer and the gate in SeekerPortfolioClient.
-export async function generateStaticParams() {
-  const ids = await getAllPublicSeekerPortfolioIdsServer().catch(() => []);
-  const all = Array.from(new Set(['_fallback', 'demo', 'demo-seeker', ...ids]));
-  return all.map((id) => ({ id }));
-}
+export const dynamic = 'force-dynamic';
+const getProfile = cache(getPublicSeekerProfileServer);
 
 export async function generateMetadata({
   params,
@@ -26,7 +24,7 @@ export async function generateMetadata({
     };
   }
 
-  const seeker = await getPublicSeekerProfileServer(id);
+  const seeker = await getProfile(id);
   if (!seeker || !seeker.isPortfolioPublic) {
     return {
       title: 'Portfolio Not Found | THENIJOBS',
@@ -73,13 +71,24 @@ export default async function SeekerPortfolioPage({
 }) {
   const { id } = await params;
 
-  if (id !== '_fallback' && id !== 'demo' && id !== 'demo-seeker') {
-    const seeker = await getPublicSeekerProfileServer(id);
-    if (!seeker || !seeker.isPortfolioPublic) {
-      notFound();
-    }
-  }
-
-  return <SeekerPortfolioClient seekerId={id} />;
+  if (['_fallback', 'demo', 'demo-seeker'].includes(id)) return <SeekerPortfolioClient seekerId={id} />;
+  const seeker = await getProfile(id);
+  if (!seeker?.isPortfolioPublic) notFound();
+  const url = `https://www.thenijobs.com/portfolio/seeker/${encodeURIComponent(id)}`;
+  const schema = {
+    '@context': 'https://schema.org', '@type': 'Person', name: seeker.name, url,
+    jobTitle: seeker.currentRole || undefined, image: seeker.photoUrl || undefined,
+  };
+  const breadcrumbs = generateBreadcrumbSchema([
+    { name: 'Home', url: 'https://www.thenijobs.com/' },
+    { name: seeker.name, url },
+  ]);
+  return (
+    <>
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: toJsonLdScript(schema) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: toJsonLdScript(breadcrumbs) }} />
+      <SeekerPortfolioClient seekerId={id} />
+    </>
+  );
 }
 

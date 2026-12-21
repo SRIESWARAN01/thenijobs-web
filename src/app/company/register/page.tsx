@@ -2,7 +2,6 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import Header from '@/components/navigation/Header';
 import BottomNav from '@/components/navigation/BottomNav';
 import {
@@ -13,10 +12,7 @@ import {
 import CompanyAiEnhanceModal from '@/components/company/CompanyAiEnhanceModal';
 import { BUSINESS_CATEGORIES, TN_DISTRICTS } from '@/lib/types';
 import { useAuth } from '@/contexts/AuthContext';
-import { collection, addDoc, doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
-import { db } from '@/lib/firebase/config';
-import { notifyAllAdmins } from '@/lib/firebase/adminNotify';
-import { getUniqueCompanySlug } from '@/lib/company/companyResolver';
+import { saveCompanyProfile } from '@/lib/company/saveCompanyProfile';
 
 const STEPS = [
   { id: 1, label: 'Basic Info', icon: Building2 },
@@ -31,7 +27,6 @@ const COMPANY_SIZES = ['1–10', '11–50', '51–200', '201–500', '500+'];
 const HOURS = ['08:00 AM', '09:00 AM', '10:00 AM'] as const;
 
 export default function CompanyRegisterPage() {
-  const router = useRouter();
   const { user } = useAuth();
   const [step, setStep] = useState(1);
   const [loading, setLoading] = useState(false);
@@ -52,9 +47,12 @@ export default function CompanyRegisterPage() {
 
   const [submittedSuccess, setSubmittedSuccess] = useState(false);
   const [showAiEnhanceModal, setShowAiEnhanceModal] = useState(false);
-  const [aiEnhancedMetadata, setAiEnhancedMetadata] = useState<any>(null);
 
   const handleSubmit = async () => {
+    if (!user) {
+      alert('Sign in or create an account before submitting a business registration.');
+      return;
+    }
     if (!form.name.trim() || !form.phone.trim() || !form.district.trim()) {
       alert('Please fill in Company Name, Phone Number, and District.');
       return;
@@ -62,111 +60,7 @@ export default function CompanyRegisterPage() {
 
     setLoading(true);
     try {
-      let slug = form.name
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/(^-|-$)+/g, '') || `company-${Date.now()}`;
-
-      // Prevent duplicate company registration with the same slug.
-      // RULES-1 (D-SLUG): checked against the public `companySlugs` reservation collection.
-      const existingSlug = await getDoc(doc(db, 'companySlugs', slug));
-      if (existingSlug.exists()) {
-        const slugData = existingSlug.data();
-        const isSameOwner = user && (slugData?.ownerId === user.uid || (user.email && slugData?.email === user.email.toLowerCase()));
-
-        if (isSameOwner) {
-          // Legitimate resume/update of existing company for this owner
-          const existingCompanyId = slugData?.companyId || (user as any)?.companyId;
-          if (existingCompanyId) {
-            await setDoc(doc(db, 'companies', existingCompanyId), {
-              ...form,
-              foundedYear: form.foundedYear ? parseInt(form.foundedYear) : '',
-              services,
-              ownerId: user.uid,
-              ownerEmail: (user.email || form.email || '').toLowerCase(),
-              updatedAt: serverTimestamp(),
-            }, { merge: true });
-
-            await setDoc(doc(db, 'users', user.uid), {
-              companyId: existingCompanyId,
-              role: 'business_owner',
-              isEmployer: true,
-              updatedAt: serverTimestamp(),
-            }, { merge: true });
-
-            alert(`Your existing business record for "${form.name.trim()}" has been updated successfully!`);
-            router.push('/employer/dashboard');
-            return;
-          }
-        }
-
-        // Slug taken by another business — auto-generate unique non-colliding slug with district/suffix
-        slug = await getUniqueCompanySlug(form.name, form.district);
-      }
-
-      const ownerId = user ? user.uid : `guest_${form.phone.replace(/[^0-9]/g, '') || Date.now()}`;
-
-      const created = await addDoc(collection(db, 'companies'), {
-        ...form,
-        foundedYear: form.foundedYear ? parseInt(form.foundedYear) : '',
-        services,
-        ownerId,
-        ownerEmail: user?.email || form.email || '',
-        verificationStatus: 'pending',
-        isActive: false,
-        isVerified: false,
-        isPremium: false,
-        rating: 0,
-        reviewCount: 0,
-        viewCount: 0,
-        enquiryCount: 0,
-        followerCount: 0,
-        slug,
-        verificationBadges: {
-          mobileVerified: !!form.phone,
-          emailVerified: !!form.email,
-          gstVerified: !!form.gstNumber,
-          businessVerified: false },
-        aiEnhanced: !!aiEnhancedMetadata?.aiEnhanced,
-        aiEnhancedAt: aiEnhancedMetadata?.aiEnhancedAt || null,
-        aiOriginalContent: aiEnhancedMetadata?.aiOriginalContent || null,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp() });
-
-      // RULES-1 (D-SLUG): reserve the slug publicly (signed-in owners only; the rule binds ownerId)
-      if (user) {
-        try {
-          await setDoc(doc(db, 'companySlugs', slug), {
-            slug,
-            email: (user.email || form.email || '').toLowerCase(),
-            ownerId: user.uid,
-            companyId: created.id,
-            createdAt: serverTimestamp(),
-          });
-        } catch (reserveErr) {
-          console.warn('[company/register] slug reservation failed (registration itself succeeded):', reserveErr);
-        }
-
-        // Link company directly to user document
-        try {
-          await setDoc(doc(db, 'users', user.uid), {
-            companyId: created.id,
-            role: 'business_owner',
-            isEmployer: true,
-            updatedAt: serverTimestamp(),
-          }, { merge: true });
-        } catch (linkErr) {
-          console.warn('[company/register] user linking failed:', linkErr);
-        }
-      }
-
-      // Notify all admins about the new registration
-      await notifyAllAdmins(
-        'New Company Registration 🏢',
-        `"${form.name}" (${form.category || 'General'}, ${form.district}) submitted registration and is awaiting approval. Phone: ${form.phone}`,
-        '/admin/businesses',
-      );
-
+      await saveCompanyProfile({ ...form, services });
       setSubmittedSuccess(true);
     } catch (err: any) {
       console.error(err);
@@ -186,7 +80,7 @@ export default function CompanyRegisterPage() {
             Register Your <span className="gradient-text">Business</span>
           </h1>
           <p className="text-slate-600 text-sm mt-2 font-medium">
-            Get your own SEO-friendly page on THENIJOBS. Google-ready from day one.
+            Create your company profile on THENIJOBS. Public profiles become eligible for search after verification.
           </p>
         </div>
 
@@ -324,7 +218,7 @@ export default function CompanyRegisterPage() {
                       <Sparkles size={13} className="text-purple-600" /> Auto Fill / Auto Enhance (AI)
                     </button>
                   </div>
-                  <textarea id="company-register-business-description-for-seo-min-100-wor" rows={5} placeholder="Describe your business, services offered, and what makes you unique. This will appear on Google Search results."
+                  <textarea id="company-register-business-description-for-seo-min-100-wor" rows={5} placeholder="Describe your business, the services you offer and what makes you unique. Search engines may use this description."
                     value={form.description} onChange={e => update('description', e.target.value)}
                     className="search-input w-full px-4 py-3 text-base sm:text-sm resize-none leading-relaxed" />
                   <p className="text-xs text-gray-600 mt-1">{form.description.split(' ').filter(Boolean).length} words</p>
@@ -549,7 +443,7 @@ export default function CompanyRegisterPage() {
                 {[
                   { step: '1', text: 'Your profile will be reviewed within 24 hours', icon: Clock },
                   { step: '2', text: 'Once approved, your SEO page goes live instantly', icon: BadgeCheck },
-                  { step: '3', text: 'Google will index your page within 3–7 days', icon: Check },
+                  { step: '3', text: 'Approved public pages are included in our sitemap so Google can crawl them', icon: Check },
                 ].map(({ step, text, icon: Icon }) => (
                   <div key={step} className="flex items-center gap-3 p-3 rounded-xl bg-white/5">
                     <div className="w-7 h-7 rounded-full bg-violet-600 flex items-center justify-center text-xs font-bold text-white shrink-0">{step}</div>
@@ -610,11 +504,6 @@ export default function CompanyRegisterPage() {
             if (applied.category && !form.category) {
               update('category', applied.category);
             }
-            setAiEnhancedMetadata({
-              aiEnhanced: true,
-              aiEnhancedAt: applied.aiEnhancedAt || new Date(),
-              aiOriginalContent: applied.aiOriginalContent,
-            });
           }}
         />
       )}

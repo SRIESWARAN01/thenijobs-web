@@ -1,44 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getAdminFirestore, getAdminAuth, syncClockSkew, FieldValue } from '@/lib/firebase/firebaseAdmin';
+import { getAdminFirestore, getAdminAuth, FieldValue } from '@/lib/firebase/firebaseAdmin';
 import { safeReadRequestBody } from '@/lib/api/safeResponse';
-
-async function verifyAdmin(req: NextRequest) {
-  await syncClockSkew();
-  const authHeader = req.headers.get('authorization') || '';
-  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
-
-  if (!token) {
-    return { authorized: false, error: 'Unauthorized: missing authorization token', status: 401 };
-  }
-
-  const auth = getAdminAuth();
-  let decoded;
-  try {
-    decoded = await auth.verifyIdToken(token);
-  } catch (err: any) {
-    return { authorized: false, error: 'Invalid or expired authentication token', status: 401 };
-  }
-
-  const db = getAdminFirestore();
-  const userDoc = await db.collection('users').doc(decoded.uid).get();
-  const userData = userDoc.data();
-  const role = userData?.role || decoded.role;
-
-  if (role !== 'admin' && role !== 'super_admin') {
-    return { authorized: false, error: 'Forbidden: Admin access required', status: 403 };
-  }
-
-  return { authorized: true, uid: decoded.uid, email: decoded.email, db, auth };
-}
+import { verifyAdminAuth } from '@/lib/api/adminAuth';
+import { isDocumentId } from '@/lib/api/session';
+import { BUSINESS_OWNER_ROLES } from '@/lib/business/companyAccess';
 
 export async function GET(req: NextRequest) {
   try {
-    const check = await verifyAdmin(req);
-    if (!check.authorized || !check.db) {
-      return NextResponse.json({ success: false, error: check.error }, { status: check.status });
-    }
-
-    const { db } = check;
+    const check = await verifyAdminAuth(req);
+    if (!check.authorized) return check.response;
+    const db = getAdminFirestore();
 
     // Fetch company accounts metadata
     const accountsSnap = await db.collection('companyAccounts').get();
@@ -118,25 +89,33 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const check = await verifyAdmin(req);
-    if (!check.authorized || !check.db || !check.auth) {
-      return NextResponse.json({ success: false, error: check.error }, { status: check.status });
-    }
-
-    const { db, auth, uid: adminUid } = check;
+    const check = await verifyAdminAuth(req, 'super_admin');
+    if (!check.authorized) return check.response;
+    const db = getAdminFirestore();
+    const auth = getAdminAuth();
+    const adminUid = check.uid;
     const body = await safeReadRequestBody<any>(req, {});
     const { action, companyId, authUid, newPassword } = body;
 
     if (action === 'reset-password') {
-      if (!authUid || typeof authUid !== 'string') {
-        return NextResponse.json({ success: false, error: 'Firebase Auth UID is required' }, { status: 400 });
+      if (!isDocumentId(authUid) || !isDocumentId(companyId)) {
+        return NextResponse.json({ success: false, error: 'A valid company and account are required.' }, { status: 400 });
       }
       if (!newPassword || typeof newPassword !== 'string' || newPassword.length < 6) {
         return NextResponse.json({ success: false, error: 'Password must be at least 6 characters long' }, { status: 400 });
       }
 
-      // Update password securely in Firebase Authentication
+      const [company, target] = await Promise.all([
+        db.collection('companies').doc(companyId).get(),
+        db.collection('users').doc(authUid).get(),
+      ]);
+      if (company.data()?.ownerId !== authUid || !BUSINESS_OWNER_ROLES.includes(target.data()?.role) ||
+          target.data()?.adminRole || authUid === adminUid) {
+        return NextResponse.json({ success: false, error: 'This account cannot be reset through company accounts.' }, { status: 403 });
+      }
+
       await auth.updateUser(authUid, { password: newPassword });
+      await auth.revokeRefreshTokens(authUid);
 
       // Update audit timestamp on companyAccounts document if companyId provided
       if (companyId) {
@@ -151,7 +130,7 @@ export async function POST(req: NextRequest) {
       }
 
       // Log admin audit activity
-      await db.collection('activity_logs').add({
+      await db.collection('activityLogs').add({
         userId: adminUid,
         userName: 'Admin',
         action: 'Reset Company Account Password',

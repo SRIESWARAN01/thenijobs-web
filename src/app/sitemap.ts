@@ -5,11 +5,6 @@ import { LOCATIONS_DATA, CATEGORIES_LIST } from '@/components/seo/locationData';
 import { BUSINESS_CATEGORY_SITEMAP_SLUGS } from '@/lib/seo/businessCategories';
 import { prepareSitemap } from '@/lib/seo/sitemapXml';
 
-// SEO-ENGINE: Revalidate sitemap every hour so new jobs/companies/products appear
-// without requiring a redeploy. Previously force-static meant new content was invisible
-// to search engines until the next deployment.
-export const revalidate = 3600; // 1 hour
-
 /**
  * THENIJOBS Dynamic Sitemap
  * Includes individual active job URLs, location/category pages, and company pages.
@@ -52,7 +47,9 @@ function withLastModified(value: unknown): { lastModified?: Date } {
 }
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  if (process.env.FIRESTORE_EMULATOR_HOST && process.env.FIREBASE_PROJECT_ID?.startsWith('demo-')) await connection();
+  // Evaluate deadlines on every request; the underlying Firestore reads are
+  // cached for 60 seconds and invalidated when publication changes.
+  await connection();
   const BASE = 'https://www.thenijobs.com';
 
   /**
@@ -117,45 +114,31 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   }));
 
   // ── DYNAMIC: Individual active job URLs from Firestore ──────────────────
-  let jobPages: MetadataRoute.Sitemap = [];
-  try {
-    const activeJobs = await getActiveJobsForSitemap();
-    jobPages = activeJobs.map(job => ({
-      url: `${BASE}/jobs/${job.slug || job.id}`,
-      changeFrequency: 'daily' as const,
-      priority: 0.85,
-      ...(job.imageUrl ? { images: [job.imageUrl] } : {}),
-      ...withLastModified(job.updatedAt),
-    }));
-  } catch (error) {
-    console.error('[Sitemap] Error fetching active jobs:', error);
-  }
+  // A failed core query must not replace the last successful sitemap with
+  // a seemingly valid file that drops every company or job.
+  const [activeJobs, companies, items] = await Promise.all([
+    getActiveJobsForSitemap(), getVerifiedCompanySlugsForSitemap(), getAllMarketplaceItemParamsServer(),
+  ]);
+  const jobPages: MetadataRoute.Sitemap = activeJobs.map(job => ({
+    url: `${BASE}/jobs/${job.slug}`,
+    changeFrequency: 'daily',
+    priority: 0.85,
+    ...(job.imageUrl ? { images: [job.imageUrl] } : {}),
+    ...withLastModified(job.updatedAt),
+  }));
 
   // ── DYNAMIC: Verified company pages & landing websites from Firestore ───
   const companyPages: MetadataRoute.Sitemap = [];
-  try {
-    const companies = await getVerifiedCompanySlugsForSitemap();
-    companies.forEach(c => {
-      // 1. Standard Company Profile URL
-      companyPages.push({
-        url: `${BASE}/company/${c.slug}`,
-        changeFrequency: 'weekly' as const,
-        priority: 0.85,
-        ...(c.logoUrl ? { images: [c.logoUrl] } : {}),
-        ...withLastModified(c.updatedAt),
-      });
-
-      // 2. Professional Company Landing Website URL
-      companyPages.push({
-        url: `${BASE}/${c.slug}`,
-        changeFrequency: 'weekly' as const,
-        priority: 0.9,
-        ...(c.logoUrl ? { images: [c.logoUrl] } : {}),
-        ...withLastModified(c.updatedAt),
-      });
-    });
-  } catch (error) {
-    console.error('[Sitemap] Error fetching companies:', error);
+  for (const company of companies) {
+    const fields = {
+      changeFrequency: 'weekly' as const,
+      ...(company.logoUrl ? { images: [company.logoUrl] } : {}),
+      ...withLastModified(company.updatedAt),
+    };
+    companyPages.push({ ...fields, url: `${BASE}/company/${company.slug}`, priority: 0.85 });
+    if (company.landingPublished) {
+      companyPages.push({ ...fields, url: `${BASE}/${company.slug}`, priority: 0.9 });
+    }
   }
 
   // ── DYNAMIC: Published Job Seeker & Company Portfolios (with Google Index enabled)
@@ -163,6 +146,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   try {
     const portfolios = await getPublishedPortfolioSitesForSitemap();
     portfolios.forEach(p => {
+      if (!/^[a-zA-Z0-9_-]+$/.test(p.customUrl)) return;
       const isSeeker = p.ownerType === 'seeker' || (p.templateId && p.templateId.startsWith('seeker-'));
       portfolioPages.push({
         url: isSeeker ? `${BASE}/job-seeker/${p.customUrl}` : `${BASE}/portfolio/${p.customUrl}`,
@@ -193,18 +177,12 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
 
   // ── DYNAMIC: Marketplace product/service detail pages (SEO-GAP-1 — MARKETPLACE-1 built
   // these as real, indexable, canonical-URL pages, but never wired them into the sitemap) ──
-  let marketplaceItemPages: MetadataRoute.Sitemap = [];
-  try {
-    const items = await getAllMarketplaceItemParamsServer();
-    marketplaceItemPages = items.map(item => ({
-      url: `${BASE}/marketplace/${item.type}/${item.companySlug}/${item.itemId}`,
-      changeFrequency: 'weekly' as const,
-      priority: 0.7,
-      ...(item.imageUrl ? { images: [item.imageUrl] } : {}),
-    }));
-  } catch (error) {
-    console.error('[Sitemap] Error fetching marketplace items:', error);
-  }
+  const marketplaceItemPages: MetadataRoute.Sitemap = items.map(item => ({
+    url: `${BASE}/marketplace/${item.type}/${item.companySlug}/${item.itemId}`,
+    changeFrequency: 'weekly',
+    priority: 0.7,
+    ...(item.imageUrl ? { images: [item.imageUrl] } : {}),
+  }));
 
   return prepareSitemap([
     ...staticPages,

@@ -12,6 +12,9 @@ import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/contexts/ToastContext';
 import UrgentSpotlightBadge from '@/components/jobs/UrgentSpotlightBadge';
 import { isJobUrgent } from '@/lib/constants';
+import type { jobBrowseCard } from '@/lib/seo/publicData';
+
+type ServerJob = ReturnType<typeof jobBrowseCard>;
 
 interface Job {
   id: string;
@@ -30,9 +33,18 @@ interface Job {
   isFeatured: boolean;
   isVerified: boolean;
   category: string;
-  trendingScore: number;
-  viewCount: number;
-  applicationCount: number;
+  trendingScore?: number;
+  viewCount?: number;
+  applicationCount?: number;
+}
+
+function fromServerJob(job: ServerJob): Job {
+  return {
+    id: job.id, slug: job.slug, title: job.title, company: job.company, location: job.location,
+    salary: job.salary, type: job.type, experience: job.experience, education: job.education,
+    posted: job.posted, logo: job.logo, isUrgent: job.isUrgent, urgentUntil: job.urgentUntil,
+    isFeatured: job.isFeatured, isVerified: job.isVerified, category: job.category,
+  };
 }
 
 const TYPE_COLORS: Record<string, { bg: string; text: string }> = {
@@ -166,9 +178,9 @@ function SkeletonCard() {
   );
 }
 
-export default function TrendingJobs() {
-  const [jobs, setJobs] = useState<Job[]>([]);
-  const [loading, setLoading] = useState(true);
+export default function TrendingJobs({ initialJobs }: { initialJobs?: ServerJob[] }) {
+  const [jobs, setJobs] = useState<Job[]>(() => (initialJobs || []).map(fromServerJob));
+  const [loading, setLoading] = useState(!initialJobs);
   const [error, setError] = useState(false);
   const { user } = useAuth();
   const toast = useToast();
@@ -220,6 +232,7 @@ export default function TrendingJobs() {
   };
 
   useEffect(() => {
+    if (initialJobs) return;
     let cancelled = false;
     const timeout = setTimeout(() => {
       if (cancelled) return;
@@ -315,7 +328,7 @@ export default function TrendingJobs() {
           const aUrgent = isJobUrgent(a);
           const bUrgent = isJobUrgent(b);
           if (aUrgent !== bUrgent) return aUrgent ? -1 : 1;
-          return b.trendingScore - a.trendingScore;
+          return (b.trendingScore || 0) - (a.trendingScore || 0);
         });
 
         setJobs(calculatedJobs.slice(0, 6));
@@ -330,7 +343,7 @@ export default function TrendingJobs() {
     load();
 
     return () => { cancelled = true; clearTimeout(timeout); };
-  }, []);
+  }, [initialJobs]);
 
   return (
     <section className="py-14 sm:py-20 bg-slate-50 relative overflow-hidden font-outfit">

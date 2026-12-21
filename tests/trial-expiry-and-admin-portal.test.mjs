@@ -90,17 +90,17 @@ test('THENIJOBS 15-Day Free Trial Expiry, Mandatory Subscription & Admin Portal 
     // Check that already-approved users are immediately set to active upon payment verification
     assert.match(
       content,
-      /isAlreadyApproved/i,
+      /!isApprovedCompany\(company\)/,
       'paymentAdminService must detect if user is already approved'
     );
     assert.match(
       content,
-      /userUpdatePayload\.subscriptionStatus\s*=\s*['"]active['"]/,
+      /subscriptionStatus:\s*'active'/,
       'Must activate subscriptionStatus immediately for approved users'
     );
     assert.match(
       content,
-      /userUpdatePayload\.accountStatus\s*=\s*['"]active['"]/,
+      /accountStatus:\s*'active'/,
       'Must activate accountStatus immediately for approved users'
     );
   });

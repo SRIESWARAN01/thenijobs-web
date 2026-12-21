@@ -1,34 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getAdminFirestore, getAdminAuth, syncClockSkew } from '@/lib/firebase/firebaseAdmin';
+import { getAdminFirestore } from '@/lib/firebase/firebaseAdmin';
+import { verifyAdminAuth } from '@/lib/api/adminAuth';
 import { ELIGIBLE_BUSINESS_IDS, ELIGIBLE_BUSINESS_NAMES_WITH_TALUKS } from '@/lib/business/businessAuthService';
 import { generateJobSlug } from '@/lib/seo/jobSlug';
 import { safeReadRequestBody } from '@/lib/api/safeResponse';
+import { canPublishJob, reserveJobSlug } from '@/lib/firebase/jobPublication';
+import { jobDeadline, renewedJobDeadlines } from '@/lib/seo/expiredJobUtils';
+import { jobPublicationChanged } from '@/lib/seo/googleIndexingApi';
 
 export async function POST(req: NextRequest) {
   try {
-    await syncClockSkew();
-    const authHeader = req.headers.get('authorization') || '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
-
-    if (!token) {
-      return NextResponse.json({ success: false, error: 'Unauthorized: missing token' }, { status: 401 });
-    }
-
-    const auth = getAdminAuth();
-    let decoded;
-    try {
-      decoded = await auth.verifyIdToken(token);
-    } catch {
-      return NextResponse.json({ success: false, error: 'Unauthorized: invalid token' }, { status: 401 });
-    }
-
+    const verified = await verifyAdminAuth(req);
+    if (!verified.authorized) return verified.response;
+    const decoded = verified.token;
     const db = getAdminFirestore();
-    const userDoc = await db.collection('users').doc(decoded.uid).get();
-    const role = userDoc.data()?.role;
-
-    if (role !== 'admin' && role !== 'super_admin') {
-      return NextResponse.json({ success: false, error: 'Forbidden: admin access required' }, { status: 403 });
-    }
 
     const body = await safeReadRequestBody<any>(req, {});
     const {
@@ -70,7 +55,10 @@ export async function POST(req: NextRequest) {
       }, { status: 400 });
     }
 
-    if (!title || typeof title !== 'string' || !title.trim()) {
+    if (!['draft', 'pending', 'publish'].includes(action)) {
+      return NextResponse.json({ success: false, error: 'Invalid publication action.' }, { status: 400 });
+    }
+    if (!title || typeof title !== 'string' || !title.trim() || title.trim().length > 150) {
       return NextResponse.json({ success: false, error: 'Job title is required.' }, { status: 400 });
     }
 
@@ -83,16 +71,24 @@ export async function POST(req: NextRequest) {
     }
 
     // 2. Fetch company document
-    const compDoc = await db.collection('companies').doc(companyId).get();
-    if (!compDoc.exists) {
-      return NextResponse.json({ success: false, error: 'Selected company does not exist.' }, { status: 404 });
+    const now = new Date();
+    const end = deadline || renewedJobDeadlines(30, now).deadline;
+    if (typeof end !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(end) ||
+        (jobDeadline({ deadline: end })?.getTime() ?? 0) < now.getTime()) {
+      return NextResponse.json({ success: false, error: 'Enter a valid deadline that has not passed.' }, { status: 400 });
     }
 
-    const compData = compDoc.data() || {};
+    const docRef = db.collection('jobs').doc();
+    const jobId = docRef.id;
+    const result = await db.runTransaction(async transaction => {
+    const compData = (await transaction.get(db.collection('companies').doc(companyId))).data();
+    if (!compData) return { error: 'Selected company does not exist.', code: 404 } as const;
+    if (action === 'publish' && !canPublishJob(compData, now)) {
+      return { error: 'This business is not eligible to publish jobs.', code: 409 } as const;
+    }
     const companyName = compData.name || ELIGIBLE_BUSINESS_NAMES_WITH_TALUKS[companyId] || 'Partner Business';
     const companyLogoUrl = compData.logoUrl || compData.logo || '';
     const companySlug = compData.slug || '';
-    const now = new Date();
 
     // 3. Resolve status based on requested action
     let status: 'draft' | 'pending' | 'active' = 'active';
@@ -115,7 +111,7 @@ export async function POST(req: NextRequest) {
 
     // 4. Generate SEO Slug
     const cleanLocation = location || compData.taluk || compData.district || 'Theni';
-    const slug = generateJobSlug(title.trim(), companyName, cleanLocation);
+    const slug = await reserveJobSlug(db, transaction, jobId, generateJobSlug(title.trim(), companyName, cleanLocation));
 
     // Format salary display
     const numMin = Number(salaryMin) || 0;
@@ -162,8 +158,8 @@ export async function POST(req: NextRequest) {
       benefits: Array.isArray(benefits) ? benefits : [],
 
       // Application info
-      deadline: deadline || new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-      application_deadline: deadline || new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
+      deadline: end,
+      application_deadline: end,
       applicationMethod: applicationMethod || 'whatsapp',
       contactPerson: contactPerson || compData.contactPerson || companyName,
       phone: phone || compData.phone || '',
@@ -199,14 +195,12 @@ export async function POST(req: NextRequest) {
       updated_at: now,
     };
 
-    const docRef = await db.collection('jobs').add(jobPayload);
-    const jobId = docRef.id;
+    transaction.create(docRef, jobPayload);
 
     // Send notification to company owner if exists
     const ownerId = compData.ownerId || compData.userId;
     if (ownerId) {
-      try {
-        await db.collection('notifications').add({
+        transaction.create(db.collection('notifications').doc(), {
           userId: ownerId,
           type: 'job_alert',
           title: status === 'active' ? 'New Job Published by Admin! 🚀' : 'New Job Created by Admin',
@@ -218,24 +212,25 @@ export async function POST(req: NextRequest) {
           createdAt: now,
           read: false,
         });
-      } catch (notifErr) {
-        console.warn('[Admin Create Job] Notification note:', notifErr);
-      }
     }
+    return { slug, status, companyName } as const;
+    });
+    if (result.error) return NextResponse.json({ success: false, error: result.error }, { status: result.code });
+    const { status, slug, companyName } = result;
+    if (status === 'active') jobPublicationChanged([jobId], 'URL_UPDATED');
 
     return NextResponse.json({
       success: true,
       jobId,
       slug,
       status,
-      publicUrl: `https://www.thenijobs.com/jobs/${slug}`,
+      publicUrl: status === 'active' ? `https://www.thenijobs.com/jobs/${slug}` : null,
       message: status === 'active'
         ? `Job "${title}" published successfully for ${companyName}!`
         : `Job "${title}" saved as ${status} for ${companyName}.`,
     });
-  } catch (err: any) {
-    console.error('[Admin Create Job API] Error:', err);
-    return NextResponse.json({ success: false, error: err.message || 'Internal server error' }, { status: 500 });
+  } catch {
+    return NextResponse.json({ success: false, error: 'Could not create the job.' }, { status: 503 });
   }
 }
 

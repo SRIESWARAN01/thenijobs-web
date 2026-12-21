@@ -2,25 +2,22 @@
 
 import { Suspense, useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import {
   Eye, EyeOff, Mail, Lock, Phone, ArrowRight, Loader2,
-  AlertCircle, CheckCircle2, MessageSquare, PhoneCall, RefreshCw, Info,
+  AlertCircle, CheckCircle2, MessageSquare, RefreshCw, Info,
   Briefcase, Building2, X
 } from 'lucide-react';
 import { GoogleIcon } from '@/components/ui/BrandIcons';
 import { useAuth } from '@/contexts/AuthContext';
-import { doc, getDoc, setDoc, query, collection, where, getDocs, serverTimestamp } from 'firebase/firestore';
-import { GoogleAuthProvider, signInWithPopup, signOut, type AuthCredential } from 'firebase/auth';
-import { auth, db } from '@/lib/firebase/config';
+import { GoogleAuthProvider, RecaptchaVerifier, signInWithPhoneNumber, type AuthCredential, type ConfirmationResult } from 'firebase/auth';
+import { auth } from '@/lib/firebase/config';
 import AuthShell from '@/components/auth/AuthShell';
 import { resolveAuthRedirect, getFriendlyAuthErrorMessage } from '@/lib/authRedirect';
 
 type AuthMode = 'phone' | 'email';
 
-// Mobile OTP is temporarily unavailable — flip this back on to restore the toggle once
-// the phone-auth provider is stable again. All OTP logic below is left intact.
-const PHONE_LOGIN_ENABLED = false;
+const PHONE_LOGIN_ENABLED = process.env.NEXT_PUBLIC_FIREBASE_PHONE_AUTH_ENABLED === 'true';
 
 export default function LoginPage() {
   return (
@@ -32,22 +29,16 @@ export default function LoginPage() {
 
 function LoginPageContent() {
   const router = useRouter();
-  const [redirectUrl, setRedirectUrl] = useState('');
-
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search);
-      const redirect = params.get('redirect');
-      if (redirect) setRedirectUrl(redirect);
-    }
-  }, []);
+  const params = useSearchParams();
+  const redirectUrl = params.get('redirect') || '';
 
   const {
     user, loading: authLoading, error: authError,
-    signInWithEmail, signInWithGoogle, assignUserRole, linkGoogleAccount, clearError, refreshUserProfile
-  } = useAuth() as any;
+    signInWithEmail, signInWithGoogle, assignUserRole, linkGoogleAccount, clearError
+  } = useAuth();
 
-  const [mode, setMode] = useState<AuthMode>('email');
+  const [selectedMode, setMode] = useState<AuthMode | null>(null);
+  const mode = selectedMode ?? (PHONE_LOGIN_ENABLED && params.get('method') === 'phone' ? 'phone' : 'email');
   const [showPass, setShowPass] = useState(false);
   const [loading, setLoading] = useState(false);
   const [step, setStep] = useState<'input' | 'otp'>('input');
@@ -55,7 +46,9 @@ function LoginPageContent() {
   const [password, setPassword] = useState('');
   const [phone, setPhone] = useState('');
   const [otp, setOtp] = useState(['', '', '', '', '', '']);
-  const [sessionId, setSessionId] = useState('');
+  const confirmation = useRef<ConfirmationResult | null>(null);
+  const confirmedUid = useRef<string | null>(null);
+  const otpBusy = useRef(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
@@ -69,13 +62,9 @@ function LoginPageContent() {
   const [linkingLoading, setLinkingLoading] = useState(false);
   const [linkingError, setLinkingError] = useState<string | null>(null);
 
-  // ── Dual independent timers: SMS & Call (2:00 / 120s each) ───────────────
   const [smsTimer, setSmsTimer] = useState<number>(120);
-  const [callTimer, setCallTimer] = useState<number>(120);
   const [smsActive, setSmsActive] = useState<boolean>(false);
-  const [callActive, setCallActive] = useState<boolean>(false);
   const [resendingSms, setResendingSms] = useState(false);
-  const [callingOtp, setCallingOtp] = useState(false);
 
   // SMS Timer effect
   useEffect(() => {
@@ -87,17 +76,6 @@ function LoginPageContent() {
     }
     return () => clearInterval(interval);
   }, [smsActive, smsTimer]);
-
-  // Call Timer effect
-  useEffect(() => {
-    let interval: NodeJS.Timeout;
-    if (callActive && callTimer > 0) {
-      interval = setInterval(() => setCallTimer(t => t - 1), 1000);
-    } else if (callTimer === 0) {
-      setCallActive(false);
-    }
-    return () => clearInterval(interval);
-  }, [callActive, callTimer]);
 
   useEffect(() => { clearError?.(); setLocalError(null); }, [mode]);
 
@@ -163,28 +141,7 @@ function LoginPageContent() {
         !trimmedInput.includes('@')
       );
 
-      if (isPhoneLike) {
-        try {
-          const phoneQuery = query(
-            collection(db, 'users'),
-            where('phone', 'in', [`+91${cleanPhone}`, cleanPhone])
-          );
-          const phoneSnap = await getDocs(phoneQuery);
-          if (!phoneSnap.empty) {
-            const userData = phoneSnap.docs[0].data();
-            if (userData.email) {
-              resolvedEmail = userData.email;
-            } else {
-              resolvedEmail = `${cleanPhone}@thenijobs.com`;
-            }
-          } else {
-            resolvedEmail = `${cleanPhone}@thenijobs.com`;
-          }
-        } catch {
-          // If firestore rules prevent unauthenticated queries, fall back to standard alias
-          resolvedEmail = `${cleanPhone}@thenijobs.com`;
-        }
-      }
+      if (isPhoneLike) resolvedEmail = `${cleanPhone}@thenijobs.com`;
 
       await signInWithEmail(resolvedEmail, password);
     } catch (err: any) {
@@ -203,167 +160,62 @@ function LoginPageContent() {
     }
   };
 
-  // ── Phone Submit -> Trigger SMS & initialize both timers ──────────────────
-  const handlePhoneSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanPhone = phone.replace(/\D/g, '').slice(-10);
-    if (cleanPhone.length !== 10) { 
-      setLocalError('Please enter a valid 10-digit mobile number.'); 
-      return; 
+  const sendSms = async () => {
+    if (!PHONE_LOGIN_ENABLED || otpBusy.current) return;
+    if (!/^[6-9]\d{9}$/.test(phone)) {
+      setLocalError('Enter a valid 10-digit Indian mobile number.');
+      return;
     }
-    setLoading(true); setLocalError(null); setSuccessMessage(null);
+    otpBusy.current = true;
+    setLocalError(null);
+    setSuccessMessage(null);
+    let verifier: RecaptchaVerifier | undefined;
     try {
-      const res = await fetch('/api/otp/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: cleanPhone }),
-      });
-      const rawText = await res.text();
-      let data: any = {};
-      try { data = JSON.parse(rawText); } catch {}
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Failed to send OTP.');
-      }
-
-      setSessionId(data.sessionId);
+      verifier = new RecaptchaVerifier(auth, 'phone-recaptcha', { size: 'invisible' });
+      confirmation.current = await signInWithPhoneNumber(auth, `+91${phone}`, verifier);
+      confirmedUid.current = null;
       setStep('otp');
       setOtp(['', '', '', '', '', '']);
-      // Start both 2:00 timers simultaneously
       setSmsTimer(120);
       setSmsActive(true);
-      setCallTimer(120);
-      setCallActive(true);
-      setSuccessMessage('OTP sent via SMS! Enter the code below.');
-    } catch (err: any) {
-      setLocalError(err.message || 'Failed to send OTP.');
+      setSuccessMessage('OTP sent by SMS. Enter the code below.');
+    } catch (error) {
+      setLocalError(getFriendlyAuthErrorMessage(error, 'Could not send an SMS. Please try again.'));
     } finally {
-      setLoading(false);
+      verifier?.clear();
+      otpBusy.current = false;
     }
   };
 
-  // ── Resend SMS OTP ────────────────────────────────────────────────────────
+  const handlePhoneSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setLoading(true);
+    try { await sendSms(); } finally { setLoading(false); }
+  };
+
   const handleResendSms = async () => {
-    if (smsActive && smsTimer > 0) return;
-    setResendingSms(true); setLocalError(null); setSuccessMessage(null);
-    try {
-      const cleanPhone = phone.replace(/\D/g, '').slice(-10);
-      const res = await fetch('/api/otp/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: cleanPhone }),
-      });
-      const rawText = await res.text();
-      let data: any = {};
-      try { data = JSON.parse(rawText); } catch {}
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Failed to resend SMS OTP.');
-      }
-      setSessionId(data.sessionId);
-      setSmsTimer(120);
-      setSmsActive(true);
-      setSuccessMessage('New OTP sent via SMS successfully!');
-    } catch (err: any) {
-      setLocalError(err.message || 'Failed to resend OTP.');
-    } finally {
-      setResendingSms(false);
-    }
-  };
-
-  // ── Send Voice Call OTP ───────────────────────────────────────────────────
-  const handleSendCallOtp = async () => {
-    if (callActive && callTimer > 0) return;
-    setCallingOtp(true); setLocalError(null); setSuccessMessage(null);
-    try {
-      const cleanPhone = phone.replace(/\D/g, '').slice(-10);
-      const res = await fetch('/api/otp/call', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: cleanPhone }),
-      });
-      const rawText = await res.text();
-      let data: any = {};
-      try { data = JSON.parse(rawText); } catch {}
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Failed to initiate Voice Call.');
-      }
-      if (data.sessionId) setSessionId(data.sessionId);
-      setCallTimer(120);
-      setCallActive(true);
-      setSuccessMessage('Calling your mobile number with the OTP code...');
-    } catch (err: any) {
-      setLocalError(err.message || 'Failed to trigger Voice Call OTP.');
-    } finally {
-      setCallingOtp(false);
-    }
+    if (smsActive || otpBusy.current) return;
+    setResendingSms(true);
+    try { await sendSms(); } finally { setResendingSms(false); }
   };
 
   // ── Verify OTP ────────────────────────────────────────────────────────────
   const handleVerifyOtp = async () => {
     const fullCode = otp.join('');
-    if (fullCode.length !== 6) { 
-      setLocalError('Please enter all 6 digits of the OTP.'); 
-      return; 
-    }
+    if (!confirmation.current || fullCode.length !== 6 || otpBusy.current) return;
+    otpBusy.current = true;
     setLoading(true); setLocalError(null);
     try {
-      const res = await fetch('/api/otp/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId, otp: fullCode }),
-      });
-      const rawText = await res.text();
-      let data: any = {};
-      try { data = JSON.parse(rawText); } catch {}
-      if (!res.ok || !data.verified) {
-        throw new Error(data.error || 'Invalid OTP. Please check the code and try again.');
+      if (!confirmedUid.current || confirmedUid.current !== auth.currentUser?.uid) {
+        const result = await confirmation.current.confirm(fullCode);
+        confirmedUid.current = result.user.uid;
       }
-
-      // Verified successfully — create a real Firebase Auth session
-      const cleanPhone = phone.replace(/\D/g, '').slice(-10);
-
-      // Sign in anonymously to create a persistent Firebase Auth session
-      // This ensures onAuthStateChanged fires and useRequireAuth works
-      const { signInAnonymously, updateProfile: updateFbProfile } = await import('firebase/auth');
-      const { auth: firebaseAuth } = await import('@/lib/firebase/config');
-      const credential = await signInAnonymously(firebaseAuth);
-      const fbUser = credential.user;
-
-      // Update the Firebase Auth profile with phone info
-      await updateFbProfile(fbUser, {
-        displayName: `User ${cleanPhone.slice(-4)}`,
-      });
-
-      // Create/update the Firestore user document using the real Firebase Auth UID
-      const userRef = doc(db, 'users', fbUser.uid);
-      const userSnap = await getDoc(userRef);
-
-      if (!userSnap.exists()) {
-        await setDoc(userRef, {
-          uid: fbUser.uid,
-          phone: `+91${cleanPhone}`,
-          displayName: `User ${cleanPhone.slice(-4)}`,
-          email: '',
-          role: 'job_seeker',
-          isVerified: true,
-          authMethod: 'phone_otp',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        // Update existing user with phone verification
-        await setDoc(userRef, {
-          phone: `+91${cleanPhone}`,
-          isVerified: true,
-          updatedAt: serverTimestamp(),
-        }, { merge: true });
-      }
-
-      setSuccessMessage('Verified successfully! Redirecting...');
-      // onAuthStateChanged in AuthContext will now fire with the real Firebase user
-      // and redirect automatically via the useEffect on line 86-94
-    } catch (err: any) {
-      setLocalError(err.message || 'Invalid or expired OTP. Please try again.');
+      const profile = await assignUserRole('job_seeker');
+      router.replace(resolveAuthRedirect(profile, redirectUrl));
+    } catch (error) {
+      setLocalError(getFriendlyAuthErrorMessage(error, 'Invalid or expired code. Please try again.'));
     } finally {
+      otpBusy.current = false;
       setLoading(false);
     }
   };
@@ -468,7 +320,7 @@ function LoginPageContent() {
           <div className="flex items-start gap-2 px-3 py-[clamp(0.3rem,1dvh,0.5rem)] rounded-xl bg-amber-50 border border-amber-200 mb-[clamp(0.5rem,1.6dvh,1rem)]">
             <Info size={13} className="text-amber-600 flex-shrink-0 mt-0.5" />
             <p className="text-[11px] text-amber-800 leading-snug font-medium">
-              Sign in using your 10-digit Mobile Number or Email and Password, or continue with Google.
+              Sign in using your email and password, or continue with Google. Previously issued mobile-login aliases are also accepted.
             </p>
           </div>
         )}
@@ -505,7 +357,7 @@ function LoginPageContent() {
                           className="w-full pl-10 pr-4 py-3 bg-gray-50 border border-gray-200 rounded-xl text-base sm:text-sm text-gray-900 focus:border-blue-500 focus:bg-white focus:outline-none transition-all font-medium" />
                       </div>
                     </div>
-                    <p className="text-[11px] text-gray-400 mt-1.5">We will send an OTP via SMS and voice call options</p>
+                    <p className="text-[11px] text-gray-500 mt-1.5">We’ll send a verification code by SMS.</p>
                   </div>
                 ) : (
                   <>
@@ -560,7 +412,7 @@ function LoginPageContent() {
                 </button>
               </form>
             ) : (
-              /* ── Full OTP Screen with Dual Independent Timers ── */
+              /* SMS verification */
               <div className="space-y-5 animate-in fade-in">
                 <div className="text-center">
                   <div className="w-14 h-14 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mx-auto mb-3 border border-blue-100">
@@ -577,7 +429,8 @@ function LoginPageContent() {
                       key={i} 
                       id={`otp-${i}`} 
                       type="text" 
-                      inputMode="numeric"
+                       inputMode="numeric"
+                       aria-label={`Verification code digit ${i + 1}`}
                       maxLength={1} 
                       value={digit}
                       onChange={e => handleOtpChange(i, e.target.value)}
@@ -595,7 +448,6 @@ function LoginPageContent() {
                   {!loading && <ArrowRight size={15} />}
                 </button>
 
-                {/* ── Dual Independent Timers Section ── */}
                 <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
                   {/* SMS OTP Row */}
                   <div className="flex items-center justify-between text-xs">
@@ -611,7 +463,7 @@ function LoginPageContent() {
                       <button 
                         type="button" 
                         onClick={handleResendSms} 
-                        disabled={resendingSms}
+                         disabled={resendingSms || loading}
                         className="font-bold text-blue-600 hover:text-blue-700 flex items-center gap-1 transition-colors"
                       >
                         {resendingSms ? <Loader2 size={11} className="animate-spin" /> : <RefreshCw size={11} />}
@@ -620,37 +472,16 @@ function LoginPageContent() {
                     )}
                   </div>
 
-                  {/* Call OTP Row */}
-                  <div className="flex items-center justify-between text-xs pt-2 border-t border-slate-200">
-                    <div className="flex items-center gap-1.5 text-gray-700 font-medium">
-                      <PhoneCall size={13} className="text-emerald-600" />
-                      <span>Voice Call OTP</span>
-                    </div>
-                    {callActive && callTimer > 0 ? (
-                      <span className="font-mono font-bold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-lg border border-emerald-100">
-                        ⏳ {formatTime(callTimer)}
-                      </span>
-                    ) : (
-                      <button 
-                        type="button" 
-                        onClick={handleSendCallOtp} 
-                        disabled={callingOtp}
-                        className="font-bold text-emerald-600 hover:text-emerald-700 flex items-center gap-1 transition-colors"
-                      >
-                        {callingOtp ? <Loader2 size={11} className="animate-spin" /> : <PhoneCall size={11} />}
-                        Call Again
-                      </button>
-                    )}
-                  </div>
                 </div>
 
                 <div className="text-center">
-                  <button onClick={() => { setStep('input'); setLocalError(null); setSuccessMessage(null); }} className="text-xs text-gray-500 hover:text-gray-800 font-medium">
+                  <button disabled={loading || resendingSms} onClick={() => { confirmation.current = null; setStep('input'); setLocalError(null); setSuccessMessage(null); }} className="text-xs text-gray-500 hover:text-gray-800 font-medium">
                     ← Change phone number
                   </button>
                 </div>
               </div>
             )}
+        {PHONE_LOGIN_ENABLED && <div id="phone-recaptcha" />}
 
         <p className="text-center text-sm text-gray-500 mt-[clamp(0.5rem,1.6dvh,1rem)]">
           Don&apos;t have an account?{' '}

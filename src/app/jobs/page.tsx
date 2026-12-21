@@ -1,4 +1,6 @@
 import type { Metadata } from 'next';
+import { connection } from 'next/server';
+import { getJobsForBrowse } from '@/lib/firebase/firestoreServer';
 import Header from '@/components/navigation/Header';
 import BottomNav from '@/components/navigation/BottomNav';
 import JobsBrowseContent from '@/components/jobs/JobsBrowseContent';
@@ -44,7 +46,9 @@ export const metadata: Metadata = {
   },
 };
 
-export default function JobsPage() {
+export default async function JobsPage() {
+  await connection();
+  const jobs = await getJobsForBrowse();
   const breadcrumbs = generateBreadcrumbSchema([
     { name: 'Home', url: 'https://www.thenijobs.com' },
     { name: 'Jobs', url: 'https://www.thenijobs.com/jobs' },
@@ -57,7 +61,7 @@ export default function JobsPage() {
         dangerouslySetInnerHTML={{ __html: toJsonLdScript(breadcrumbs) }}
       />
       <Header />
-      <JobsBrowseContent />
+      <JobsBrowseContent jobs={jobs} />
       <BottomNav />
     </main>
   );

@@ -19,10 +19,10 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/users/$(request.auth.uid)) && (
           (
             'accountStatus' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
-            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountStatus in ['suspended', 'banned']
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountStatus in ['suspended', 'banned', 'disabled']
           ) || (
             'status' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
-            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status in ['suspended', 'banned']
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status in ['suspended', 'banned', 'disabled']
           )
         );
     }
@@ -33,15 +33,23 @@ service cloud.firestore {
 
     // Active authenticated user: signed in and neither suspended nor banned
     function isActiveUser() {
-      return isAuthenticated() && isNotSuspended();
+      return isAuthenticated() && request.auth.token.firebase.sign_in_provider != 'anonymous' && isNotSuspended();
     }
 
     function isAdmin() {
-      return isAuthenticated() &&
+      return isActiveUser() &&
         exists(/databases/$(database)/documents/users/$(request.auth.uid)) && (
           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'super_admin'
         );
+    }
+
+    function isSuperAdmin() {
+      return isAdmin() && getUserRole() == 'super_admin';
+    }
+
+    function isAdminProfile(data) {
+      return data.get('role', '') in ['admin', 'super_admin'] || data.get('adminRole', null) != null;
     }
 
     function isCompanyOwner(companyId) {
@@ -52,11 +60,6 @@ service cloud.firestore {
           (
             'employeeIds' in get(/databases/$(database)/documents/companies/$(companyId)).data &&
             request.auth.uid in get(/databases/$(database)/documents/companies/$(companyId)).data.employeeIds
-          ) ||
-          (
-            exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.companyId == companyId &&
-            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['employer', 'business_owner', 'employee']
           )
         );
     }
@@ -68,8 +71,29 @@ service cloud.firestore {
     }
 
     function isEmployerOrOwner() {
-      return isAuthenticated() &&
+      return isActiveUser() &&
         getUserRole() in ['employer', 'business_owner', 'supplier', 'service_provider', 'employee'];
+    }
+
+    function approvedCompany(companyId) {
+      let path = /databases/$(database)/documents/companies/$(companyId);
+      return exists(path) &&
+        (get(path).data.get('verificationStatus', '') == 'verified' ||
+         (get(path).data.get('verificationStatus', '') == '' && get(path).data.get('isVerified', false) == true)) &&
+        !(get(path).data.get('accountStatus', '') in ['suspended', 'rejected', 'banned', 'disabled']);
+    }
+
+    function isRecruiterFor(companyId) {
+      return isEmployerOrOwner() && isCompanyOwner(companyId) && approvedCompany(companyId);
+    }
+
+    function companyBillingFields() {
+      return [
+        'accountStatus', 'websiteStatus', 'subscriptionStatus', 'paymentStatus', 'subscriptionPlan',
+        'subscriptionStartDate', 'subscriptionEndDate', 'planStartDate', 'planEndDate',
+        'trialStartDate', 'trialEndDate', 'trialStartedAt', 'trialEndsAt', 'hasUsedFreeTrial',
+        'adminApprovedAt', 'approvedBy', 'latestSubscriptionPaymentId', 'employeeIds'
+      ];
     }
 
     // EMPLOYER-1: portfolioSites.templateId carries a plan tier (src/lib/constants.ts's
@@ -97,17 +121,6 @@ service cloud.firestore {
     }
 
     // ── Moderation field guards ───────────────────────────────────────────────
-    function safeCompanyCreate() {
-      let d = request.resource.data;
-      return
-        (!d.keys().hasAny(['verificationStatus']) || d.verificationStatus == 'pending') &&
-        (!d.keys().hasAny(['isActive'])           || d.isActive == false) &&
-        (!d.keys().hasAny(['isVerified'])          || d.isVerified == false) &&
-        (!d.keys().hasAny(['isFeatured'])          || d.isFeatured == false) &&
-        (!d.keys().hasAny(['rejectionReason'])     || d.rejectionReason == '') &&
-        (!d.keys().hasAny(['accountStatus'])       || d.accountStatus in ['pending_admin_approval', 'trial_active']);
-    }
-
     function safeJobCreate() {
       let d = request.resource.data;
       return
@@ -122,10 +135,9 @@ service cloud.firestore {
       return !request.resource.data.diff(resource.data).affectedKeys().hasAny([
         'verificationStatus', 'isActive', 'isVerified', 'isFeatured',
         'isPremium', 'rejectionReason',
-        'accountStatus', 'subscriptionStatus',
-        // RULES-1: plan and ownership fields are admin/server-owned (security.md S-3)
-        'subscriptionPlan', 'planStartDate', 'planEndDate', 'ownerId'
-      ]);
+        'approvalStatus', 'ownerId', 'ownerEmail', 'slug', 'slugLower', 'aliases',
+        'verification', 'verificationBadges', 'trustScore', 'businessVerified', 'gstVerified'
+      ].concat(companyBillingFields()));
     }
 
     // RULES-1: an owner may re-submit a REJECTED company for review (become-employer flow):
@@ -138,9 +150,10 @@ service cloud.firestore {
         (!d.keys().hasAny(['isVerified']) || d.isVerified == false) &&
         !d.diff(resource.data).affectedKeys().hasAny([
           'isFeatured', 'isPremium', 'rejectionReason',
-          'accountStatus', 'subscriptionStatus',
-          'subscriptionPlan', 'planStartDate', 'planEndDate', 'ownerId'
-        ]);
+          'ownerId', 'ownerEmail', 'slug', 'slugLower', 'aliases',
+          'verification', 'verificationBadges', 'trustScore', 'businessVerified', 'gstVerified'
+        ].concat(companyBillingFields())) &&
+        (!d.diff(resource.data).affectedKeys().hasAny(['approvalStatus']) || d.get('approvalStatus', '') == 'pending');
     }
 
     function jobModerationUnchanged() {
@@ -154,14 +167,52 @@ service cloud.firestore {
         'role', 'isVerified', 'adminRole', 'employerRole',
         'accountStatus', 'status', 'subscriptionStatus',
         // RULES-1: credits, plan and employer-grant fields are admin/server-owned (security.md S-3)
-        'aiCredits', 'aiCreditsUsed', 'companyId', 'isEmployer', 'canPostJobs',
-        'subscriptionPlan', 'isPremium',
+        'aiCredits', 'aiCreditsUsed', 'isEmployer', 'canPostJobs',
+        'subscriptionPlan', 'isPremium', 'selectedPlan', 'requestedPlan', 'trialRequested', 'trialEligible',
+        'planStartDate', 'planEndDate', 'subscriptionStartDate', 'subscriptionEndDate',
+        'latestSubscriptionPaymentId', 'paymentId', 'paymentOrderId', 'paymentAmount', 'paidAt',
         // Business Owner Approval fields (Admin only)
-        'approvalStatus', 'approvedAt', 'approvedBy', 'rejectedAt', 'rejectedBy', 'rejectionReason',
+        'approvalStatus', 'approvedAt', 'adminApprovedAt', 'approvedBy', 'rejectedAt', 'rejectedBy', 'rejectionReason',
         // Business Owner Trial & Payment fields (Admin / Server only)
         'trialStartedAt', 'trialEndsAt', 'trialStartDate', 'trialEndDate', 'trialDurationDays',
         'hasUsedFreeTrial', 'trialActivatedBy', 'trialActivatedAt', 'paymentStatus'
       ]);
+    }
+
+    function mayLinkOwnCompany() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      let target = request.resource.data.get('companyId', '');
+      let application = request.resource.data.get('employerApplication', {});
+      return (!changed.hasAny(['companyId', 'employerApplication']) ||
+        (target is string && target.size() > 0 &&
+          get(/databases/$(database)/documents/companies/$(target)).data.ownerId == request.auth.uid &&
+          (resource.data.get('companyId', '') == '' || resource.data.companyId == target) &&
+          (!changed.hasAny(['employerApplication']) ||
+            (application.get('companyId', '') == target && application.get('status', '') == 'pending' &&
+             application.keys().hasOnly(['companyId', 'companyName', 'status', 'submittedAt'])))
+        ));
+    }
+
+    function selfRegistrationAllowed() {
+      let flags = /databases/$(database)/documents/platformSettings/public;
+      return !exists(flags) || get(flags).data.get('features', {}).get('registrationEnabled', true) != false;
+    }
+
+    function safeUserCreate(userId) {
+      let d = request.resource.data;
+      return d.keys().hasOnly([
+          'uid', 'role', 'email', 'displayName', 'fullName', 'phone', 'mobileNumber', 'countryCode',
+          'isVerified', 'approvalStatus', 'accountStatus', 'subscriptionStatus', 'selectedPlan',
+          'paymentStatus', 'isEmployer', 'canPostJobs', 'createdAt', 'updatedAt'
+        ]) &&
+        d.get('uid', userId) == userId &&
+        d.role in ['job_seeker', 'employer', 'business_owner', 'supplier', 'service_provider'] &&
+        d.get('isVerified', false) == false && d.get('canPostJobs', false) == false &&
+        d.get('approvalStatus', 'pending') == 'pending' && d.get('paymentStatus', 'unpaid') == 'unpaid' &&
+        d.get('selectedPlan', '') == '' &&
+        d.get('subscriptionStatus', 'none') in ['none', 'plan_not_selected', 'pending_plan_selection'] &&
+        (d.get('accountStatus', 'pending_approval') in ['pending_approval', 'pending_admin_approval'] ||
+          (d.role == 'job_seeker' && d.accountStatus == 'active'));
     }
 
     // RULES-2: who a conversation is BETWEEN is not something a participant may edit.
@@ -197,18 +248,26 @@ service cloud.firestore {
       );
     }
 
-    // FIX-2: a job seeker may notify a company owner, but only about an application they
-    // themselves made. Nothing here is taken on trust from the request: the application
-    // document proves who applied and to which company, and the company document proves who
-    // owns it. Field presence is checked first so && short-circuits before any get(), which
-    // keeps this branch free for every other kind of notification.
-    function seekerAlertingOwnApplicationsCompany() {
+    function interviewNoticeRecipient(source) {
+      return source.get('seekerId', '') == request.resource.data.userId &&
+        source.get('companyId', '') != '' && isRecruiterFor(source.companyId);
+    }
+
+    function recruiterInterviewNotice() {
       let d = request.resource.data;
-      return d.keys().hasAll(['userId', 'type', 'title', 'message', 'companyId', 'applicationId']) &&
-        d.type == 'application_update' &&
-        get(/databases/$(database)/documents/applications/$(d.applicationId)).data.seekerId == request.auth.uid &&
-        get(/databases/$(database)/documents/applications/$(d.applicationId)).data.companyId == d.companyId &&
-        get(/databases/$(database)/documents/companies/$(d.companyId)).data.ownerId == d.userId;
+      return d.type == 'interview' && d.get('actionUrl', '') == '/seeker/interviews' && (
+        (d.get('applicationId', '') != '' &&
+          interviewNoticeRecipient(get(/databases/$(database)/documents/applications/$(d.applicationId)).data)) ||
+        (d.get('interviewId', '') != '' &&
+          interviewNoticeRecipient(get(/databases/$(database)/documents/interviews/$(d.interviewId)).data))
+      );
+    }
+
+    function isInterviewForApplicant() {
+      let interview = request.resource.data;
+      let application = get(/databases/$(database)/documents/applications/$(interview.applicationId)).data;
+      return interview.seekerId == application.seekerId && interview.companyId == application.companyId &&
+        interview.jobId == application.jobId && isRecruiterFor(application.companyId);
     }
 
     // RULES-1 (D-JOBSTATE): a poster may deactivate their own job (pause, close) or send it back
@@ -223,17 +282,11 @@ service cloud.firestore {
     // ===== USERS =====
     match /users/{userId} {
       allow read:   if isOwner(userId) || isAdmin();
-      allow create: if (isOwner(userId) && isNotSuspended() &&
-        request.resource.data.role in ['job_seeker', 'employer', 'business_owner', 'supplier', 'service_provider'] &&
-        (!request.resource.data.keys().hasAny(['approvalStatus']) || request.resource.data.approvalStatus != 'approved') &&
-        (!request.resource.data.keys().hasAny(['accountStatus']) || !(request.resource.data.accountStatus in ['suspended', 'banned'])) &&
-        (!request.resource.data.keys().hasAny(['status']) || !(request.resource.data.status in ['suspended', 'banned'])) &&
-        (!request.resource.data.keys().hasAny(['paymentStatus']) || request.resource.data.paymentStatus != 'paid') &&
-        (!request.resource.data.keys().hasAny(['hasUsedFreeTrial']) || request.resource.data.hasUsedFreeTrial == false) &&
-        (!request.resource.data.keys().hasAny(['subscriptionStatus']) || request.resource.data.subscriptionStatus != 'active')) ||
-        (isAdmin() && isNotSuspended());
-      allow update: if (isOwner(userId) && isNotSuspended() && userModerationUnchanged()) || (isAdmin() && isNotSuspended());
-      allow delete: if isAdmin() && isNotSuspended();
+      allow create: if (isOwner(userId) && isActiveUser() && selfRegistrationAllowed() && safeUserCreate(userId)) ||
+        (isAdmin() && !isAdminProfile(request.resource.data)) || isSuperAdmin();
+      allow update: if (isOwner(userId) && isActiveUser() && userModerationUnchanged() && mayLinkOwnCompany()) ||
+        (isAdmin() && !isAdminProfile(resource.data) && !isAdminProfile(request.resource.data)) || isSuperAdmin();
+      allow delete: if isSuperAdmin() && !isOwner(userId);
     }
 
     // ===== COMPANIES =====
@@ -245,8 +298,7 @@ service cloud.firestore {
           resource.data.ownerId == request.auth.uid ||
           ('employeeIds' in resource.data && request.auth.uid in resource.data.employeeIds)
         )) || isAdmin();
-      allow create: if (isActiveUser() && safeCompanyCreate() &&
-        request.resource.data.ownerId == request.auth.uid) || (isAdmin() && isNotSuspended());
+      allow create: if isAdmin();
       allow update: if
         (isActiveUser() && resource.data.ownerId == request.auth.uid &&
           (companyModerationUnchanged() || companyOwnerResubmission())) ||
@@ -257,6 +309,11 @@ service cloud.firestore {
     // ===== COMPANY ACCOUNTS =====
     match /companyAccounts/{companyId} {
       allow read, write: if isAdmin() && isNotSuspended();
+    }
+
+    match /companyVerification/{companyId} {
+      allow get: if isAdmin() || isOwner(resource.data.ownerId);
+      allow list, write: if isAdmin();
     }
 
     // ===== JOBS =====
@@ -282,38 +339,36 @@ service cloud.firestore {
       allow read: if resource.data.status in ['active', 'APPROVED', 'LIVE'] ||
         (isAuthenticated() && resource.data.postedBy == request.auth.uid) ||
         isCompanyOwner(resource.data.companyId) || isAdmin();
-      allow create: if (isActiveUser() && safeJobCreate() &&
-        request.resource.data.postedBy == request.auth.uid) || (isAdmin() && isNotSuspended());
+      allow create: if (safeJobCreate() && request.resource.data.status == 'draft' &&
+        request.resource.data.postedBy == request.auth.uid &&
+        isRecruiterFor(request.resource.data.companyId) &&
+        request.resource.data.get('isPremium', false) == false &&
+        request.resource.data.get('isUrgent', false) == false &&
+        !request.resource.data.keys().hasAny(['urgentUntil', 'urgentPaymentId', 'urgentPurchasedAt', 'urgentFeePaid', 'urgentTier'])) || isAdmin();
       allow update: if
-        (isActiveUser() && resource.data.postedBy == request.auth.uid &&
-          (jobModerationUnchanged() || jobPosterDeactivation())) ||
-        (isAdmin() && isNotSuspended());
+        (isRecruiterFor(resource.data.companyId) &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'postedBy', 'companyId', 'business_id', 'approvalStatus', 'approval_status',
+            'slug', 'aliases', 'publishedAt', 'published_at', 'approvedAt', 'approved_at',
+            'approvedBy', 'approved_by', 'createdAt', 'created_at',
+            'isPremium', 'isUrgent', 'urgentUntil', 'urgentFeePaid', 'urgentPaymentId',
+            'urgentPurchasedAt', 'urgentTier', 'urgentDurationHours', 'applicationsCount'
+          ]) && (jobModerationUnchanged() || jobPosterDeactivation())) || isAdmin();
       allow delete: if
-        (isActiveUser() && resource.data.postedBy == request.auth.uid) ||
-        (isAdmin() && isNotSuspended());
+        (resource.data.status == 'draft' && isRecruiterFor(resource.data.companyId)) || isAdmin();
     }
 
     // ===== JOB APPLICATIONS =====
     match /applications/{applicationId} {
       allow read: if isAuthenticated() && (
         resource.data.seekerId == request.auth.uid ||
-        isCompanyOwner(resource.data.companyId) ||
+        isRecruiterFor(resource.data.companyId) ||
         isAdmin()
       );
-      // P0 FIX: seekerId must match the authenticated user — prevents impersonation
-      allow create: if isActiveUser() &&
-        request.resource.data.seekerId == request.auth.uid &&
-        request.resource.data.keys().hasAll(['seekerId', 'jobId', 'companyId']);
-      // Seeker can withdraw; employer (company owner) can update status
-      allow update: if isActiveUser() && (
-        resource.data.seekerId == request.auth.uid ||
-        isCompanyOwner(resource.data.companyId) ||
-        isAdmin()
-      ) &&
-      // Seeker cannot change companyId/jobId/seekerId after submission
-      !request.resource.data.diff(resource.data).affectedKeys().hasAny(['seekerId', 'jobId', 'companyId']);
-      allow delete: if (isAdmin() && isNotSuspended()) ||
-        (isActiveUser() && resource.data.seekerId == request.auth.uid);
+      allow create: if false; // Web application creation and notifications are committed together by the server.
+      allow update: if isAdmin() &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['seekerId', 'jobId', 'companyId']);
+      allow delete: if isSuperAdmin();
     }
 
     // ===== REVIEWS =====
@@ -359,10 +414,7 @@ service cloud.firestore {
       // recurring fee, only a one-time unlock, defeating the owner's "₹50/year" ask entirely.
       // Requiring a still-valid publicProfilePaidUntil at READ time makes the year genuinely
       // expire on its own, with no scheduled job needed to flip isPortfolioPublic back to false.
-      allow read: if isOwner(userId) || isAdmin() || isEmployerOrOwner()
-                  || (resource.data.isPortfolioPublic == true &&
-                      resource.data.publicProfilePaidUntil is timestamp &&
-                      resource.data.publicProfilePaidUntil > request.time);
+      allow read: if isOwner(userId) || isAdmin();
       // SEEKERPRIVACY-1: before this, `allow update: if isOwner(userId) || isAdmin();` let a
       // seeker flip isPortfolioPublic to true with a bare, unrestricted client write -- the
       // owner's Rs50/year charge for public visibility had no enforcement at all. Same shape
@@ -370,8 +422,10 @@ service cloud.firestore {
       // set isPortfolioPublic true when publicProfilePaidUntil is already a still-valid
       // timestamp -- set once, server-side, by the Firebase Admin SDK after a verified Razorpay
       // webhook (never by the client) -- and may never touch publicProfilePaidUntil itself.
-      allow create: if isOwner(userId) && isNotSuspended() &&
-        (isAdmin() || request.resource.data.isPortfolioPublic != true) &&
+      allow create: if isOwner(userId) && isActiveUser() &&
+        (isAdmin() || request.resource.data.get('isPortfolioPublic', false) != true) &&
+        (isAdmin() || !request.resource.data.keys().hasAny(['publicProfilePaymentId', 'premiumStartDate', 'premiumEndDate', 'subscriptionPlan']) &&
+          request.resource.data.get('isPremium', false) == false) &&
         (isAdmin() || !request.resource.data.keys().hasAny(['publicProfilePaidUntil']) ||
           request.resource.data.publicProfilePaidUntil == null);
       // Live-tested against the Firestore emulator (SEEKERPRIVACY-1): an earlier version of
@@ -389,8 +443,10 @@ service cloud.firestore {
           request.resource.data.isPortfolioPublic != true ||
           (resource.data.publicProfilePaidUntil is timestamp &&
            resource.data.publicProfilePaidUntil > request.time)) &&
-        (isAdmin() || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['publicProfilePaidUntil']));
-      allow delete: if isAdmin() && isNotSuspended();
+        (isAdmin() || !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'publicProfilePaidUntil', 'publicProfilePaymentId', 'isPremium', 'premiumStartDate', 'premiumEndDate', 'subscriptionPlan'
+        ]));
+      allow delete: if isSuperAdmin();
     }
 
     // ===== SAVED JOBS =====
@@ -404,26 +460,10 @@ service cloud.firestore {
     // ===== NOTIFICATIONS =====
     match /notifications/{notifId} {
       allow read: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
-      // P0 FIX: Only admins or the notification recipient's own system events
-      // Regular clients: can only create notifications FOR OTHER users if they are an employer/admin
-      // (company event notifications created server-side via firestoreService are OK)
-      allow create: if (isAdmin() && isNotSuspended()) ||
-        (isActiveUser() && (
-          // Employer-triggered events (interview scheduled, status update) — userId must be a valid seeker
-          (isEmployerOrOwner() &&
-            request.resource.data.keys().hasAll(['userId', 'type', 'title', 'message'])) ||
-          // System self-notifications (e.g. welcome) — user can only create for themselves
-          (request.resource.data.userId == request.auth.uid) ||
-          // RULES-1: admin-addressed alerts (business registration, new job) from any signed-in user;
-          // the admin inbox reads userId == 'admin'
-          (request.resource.data.userId == 'admin' &&
-            request.resource.data.keys().hasAll(['userId', 'type', 'title', 'message'])) ||
-          // FIX-2: the "you have a new applicant" alert. applyToJob runs as the SEEKER and
-          // addresses the employer's uid, which none of the branches above permit, so this
-          // alert was denied outright. Kept last: the branches above are pure field checks,
-          // and || short-circuits, so an ordinary notification never triggers the reads below.
-          (seekerAlertingOwnApplicationsCompany())
-        ));
+      allow create: if isAdmin() || (isActiveUser() &&
+        request.resource.data.title is string && request.resource.data.title.size() <= 200 &&
+        request.resource.data.message is string && request.resource.data.message.size() <= 2500 &&
+        (request.resource.data.userId == request.auth.uid || recruiterInterviewNotice()));
       // Only the recipient marks their own notifications as read.
       // FIX-2: the allowed key was 'isRead', but nothing in the tree writes that field —
       // createNotification writes `read: false`, markNotificationRead writes `{ read: true }`,
@@ -469,15 +509,11 @@ service cloud.firestore {
         isCompanyOwner(resource.data.companyId) ||
         isAdmin()
       );
-      // P0 FIX: Only company owners can schedule interviews; companyId ownership enforced
       allow create: if isActiveUser() &&
-        isCompanyOwner(request.resource.data.companyId) &&
-        request.resource.data.keys().hasAll(['seekerId', 'companyId', 'jobId', 'date', 'time']);
-      allow update: if isActiveUser() && (
-        resource.data.seekerId == request.auth.uid ||
-        isCompanyOwner(resource.data.companyId) ||
-        isAdmin()
-      );
+        request.resource.data.keys().hasAll(['applicationId', 'seekerId', 'companyId', 'jobId', 'date', 'time']) &&
+        isInterviewForApplicant();
+      allow update: if (isAdmin() || isRecruiterFor(resource.data.companyId)) &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['seekerId', 'companyId', 'jobId', 'applicationId']);
       allow delete: if isAdmin() && isNotSuspended();
     }
 
@@ -777,15 +813,13 @@ service cloud.firestore {
       allow write: if isAdmin() && isNotSuspended();
     }
 
-    // ===== COMPANY SLUG RESERVATIONS (RULES-1, D-SLUG) =====
-    // Public, write-once reservation so registration can check uniqueness without reading other
-    // owners' pending companies. Fields: slug, email, ownerId, companyId, createdAt.
+    // Reservations can include historical private contact fields.
+    match /jobSlugs/{slug} {
+      allow read, write: if false;
+    }
+
     match /companySlugs/{slug} {
-      allow read:   if true;
-      allow create: if isActiveUser() &&
-        request.resource.data.ownerId == request.auth.uid &&
-        request.resource.data.keys().hasOnly(['slug', 'email', 'ownerId', 'companyId', 'createdAt']);
-      allow update, delete: if isAdmin() && isNotSuspended();
+      allow read, write: if isAdmin();
     }
 
     // ===== PORTFOLIO SLUG RESERVATIONS (SEEKER-2) =====
@@ -820,7 +854,8 @@ service cloud.firestore {
       allow read: if isAdmin() || (
         isAuthenticated() && (
           resource.data.userId == request.auth.uid ||
-          (resource.data.companyId != '' && isCompanyOwner(resource.data.companyId))
+          (resource.data.get('companyId', '') != '' &&
+            get(/databases/$(database)/documents/companies/$(resource.data.companyId)).data.ownerId == request.auth.uid)
         )
       );
       allow update, delete: if isAdmin() && isNotSuspended();

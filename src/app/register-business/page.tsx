@@ -15,12 +15,15 @@ import { createUserWithEmailAndPassword, updateProfile, signOut } from 'firebase
 import { doc, setDoc, getDoc, serverTimestamp } from 'firebase/firestore';
 import { useToast } from '@/contexts/ToastContext';
 import AuthShell from '@/components/auth/AuthShell';
-import { SUBSCRIPTION_PLANS, SITE_CONTACT } from '@/lib/constants';
+import { FREE_TRIAL_DURATION_DAYS, FREE_TRIAL_NAME, SUBSCRIPTION_PLANS, SITE_CONTACT } from '@/lib/constants';
+import { usePlanCatalog } from '@/hooks/usePlanCatalog';
 import PaymentCheckoutModal, { PlanDetails } from '@/components/payment/PaymentCheckoutModal';
 import { GoogleIcon } from '@/components/ui/BrandIcons';
 import { getFriendlyAuthErrorMessage } from '@/lib/authRedirect';
+import { sessionHeaders } from '@/lib/api/sessionHeaders';
 
 export default function RegisterBusinessPage() {
+  const { plans, error: pricingError } = usePlanCatalog();
   const router = useRouter();
   const searchParams = useSearchParams();
   const toast = useToast();
@@ -188,7 +191,7 @@ export default function RegisterBusinessPage() {
       // Force refresh user profile state
       await refreshUserProfile?.();
 
-      toast.success('Account created successfully! Please select your plan or start the 15-day free trial.');
+      toast.success(`Account created. Choose a plan or start your ${FREE_TRIAL_DURATION_DAYS}-day free trial.`);
       setForcePlanStep(true);
     } catch (err: any) {
       console.error('Business Owner Registration failed:', err);
@@ -223,31 +226,21 @@ export default function RegisterBusinessPage() {
     }
   };
 
-  // Step 2: Request 7-Day Free Trial
+  // Step 2: Request a free trial
   const handleRequestFreeTrial = async () => {
     setTrialLoading(true);
     try {
-      const uid = auth.currentUser?.uid || user?.uid;
       const res = await fetch('/api/subscription/request-trial', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: uid }),
+        headers: await sessionHeaders(),
       });
       const rawText = await res.text();
       let data: any = {};
       try { data = JSON.parse(rawText); } catch {}
       if (!res.ok || !data.success) {
-        const errMsg = (data.error || '').toLowerCase();
-        if (errMsg.includes('already') || errMsg.includes('active')) {
-          toast.success('7-Day Free Trial is active! Loading your Dashboard...');
-          await refreshUserProfile?.();
-          setForcePlanStep(false);
-          router.push('/employer/dashboard');
-          return;
-        }
         throw new Error(data.error || 'Failed to request free trial.');
       }
-      toast.success('7-Day Free Trial activated! Loading your Dashboard & Website Preview...');
+      toast.success(`${FREE_TRIAL_NAME} activated. Loading your dashboard and website preview…`);
       await refreshUserProfile?.();
       setForcePlanStep(false);
       router.push('/employer/dashboard');
@@ -513,7 +506,7 @@ export default function RegisterBusinessPage() {
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4 font-outfit">
         <div className="text-center space-y-3">
           <Loader2 className="animate-spin text-blue-600 mx-auto" size={32} />
-          <p className="text-sm font-semibold text-slate-700">15-Day Free Trial Active. Loading your Business Dashboard...</p>
+          <p className="text-sm font-semibold text-slate-700">{FREE_TRIAL_NAME} active. Loading your business dashboard…</p>
         </div>
       </div>
     );
@@ -533,7 +526,7 @@ export default function RegisterBusinessPage() {
               Choose Your Plan or Start Free Trial
             </h1>
             <p className="text-xs sm:text-sm text-gray-600 leading-relaxed">
-              Welcome, <strong>{user.fullName || user.displayName || user.email}</strong>! Select the 15-Day Free Trial to try THENIJOBS with zero payment, or choose an annual subscription to get priority leads and hiring capabilities.
+              Welcome, <strong>{user.fullName || user.displayName || user.email}</strong>! Start your {FREE_TRIAL_NAME} or choose an annual plan.
             </p>
           </div>
 
@@ -546,14 +539,14 @@ export default function RegisterBusinessPage() {
                   <span>Zero Payment Required</span>
                 </div>
                 <h3 className="text-xl sm:text-2xl font-black text-gray-900">
-                  Start 15 Days Free Trial
+                   Start {FREE_TRIAL_NAME}
                 </h3>
                 <p className="text-xs sm:text-sm text-gray-600 max-w-xl leading-relaxed">
-                  Try THENIJOBS for 15 days. No payment required to start your trial. Admin approval is required. Experience Standard plan features (10 active job postings, 20 products, 10 services, company landing website).
+                  Try THENIJOBS for {FREE_TRIAL_DURATION_DAYS} days without upfront payment. Your business needs approval before it can post jobs.
                 </p>
                 <div className="flex flex-wrap items-center justify-center lg:justify-start gap-4 text-xs font-semibold text-gray-700 pt-1">
                   <span className="flex items-center gap-1.5 text-emerald-700">
-                    <Check size={14} className="text-emerald-600" strokeWidth={3} /> 15 Days Free
+                     <Check size={14} className="text-emerald-600" strokeWidth={3} /> {FREE_TRIAL_DURATION_DAYS} Days Free
                   </span>
                   <span className="flex items-center gap-1.5 text-emerald-700">
                     <Check size={14} className="text-emerald-600" strokeWidth={3} /> No Payment Required
@@ -578,7 +571,7 @@ export default function RegisterBusinessPage() {
                     </>
                   ) : (
                     <>
-                      <span>Start 7-Day Free Trial</span>
+                      <span>Start {FREE_TRIAL_NAME}</span>
                       <ArrowRight size={16} />
                     </>
                   )}
@@ -599,7 +592,8 @@ export default function RegisterBusinessPage() {
 
           {/* Option 2: 4 ANNUAL PAID PLANS GRID */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-            {SUBSCRIPTION_PLANS.map((plan) => {
+            {pricingError && <p role="alert" className="col-span-full text-slate-700">{pricingError}</p>}
+            {plans.map((plan) => {
               const isPopular = plan.recommended || plan.slug === 'standard';
 
               return (

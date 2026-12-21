@@ -8,7 +8,7 @@ import {
   ArrowLeft, ArrowRight, Check, Loader2, Plus, X, Zap, ShieldAlert, Eye,
   Sparkles, CheckCircle2, Lock, MessageCircle, PhoneCall
 } from 'lucide-react';
-import { SITE_CONTACT } from '@/lib/constants';
+import { FREE_TRIAL_NAME, SITE_CONTACT } from '@/lib/constants';
 import JobPreviewModal from '@/components/employer/JobPreviewModal';
 import JobPostSuccessModal from '@/components/employer/JobPostSuccessModal';
 import { TN_DISTRICTS } from '@/lib/types';
@@ -16,16 +16,13 @@ import { useAuth } from '@/hooks/useAuth';
 import { useEmployerCompany } from '@/hooks/useEmployerCompany';
 import { useDocument } from '@/hooks/useFirestore';
 import { useCollection } from '@/hooks/useFirestore';
-import { createDocument, logActivity } from '@/lib/firebase/firestoreService';
-import { notifyAllAdmins } from '@/lib/firebase/adminNotify';
-import { auth } from '@/lib/firebase/config';
-import { where, serverTimestamp } from 'firebase/firestore';
+import { sessionHeaders } from '@/lib/api/sessionHeaders';
+import { where } from 'firebase/firestore';
 import { useToast } from '@/contexts/ToastContext';
 import { canPostNewJob, getPlan } from '@/lib/plans';
 import { computeSubscriptionState, generateAdminWhatsAppEnquiryUrl } from '@/lib/subscriptionService';
 import { Switch } from '@/components/dashboard';
 import { requestAIService } from '@/lib/ai/aiClient';
-import { generateJobSlug } from '@/lib/seo/jobSlug';
 import { safeApiFetch, getFriendlyApiErrorMessage } from '@/lib/api/safeResponse';
 
 const STEPS = [
@@ -99,6 +96,7 @@ export default function PostJobPage() {
   const [step, setStep] = useState(1);
   const [loading, setLoading] = useState(false);
   const isSubmittingRef = useRef(false);
+  const submission = useRef<{ payload: string; key: string } | null>(null);
   const [skills, setSkills] = useState<string[]>([]);
   const [newSkill, setNewSkill] = useState('');
   const [benefits, setBenefits] = useState<string[]>([]);
@@ -256,17 +254,32 @@ export default function PostJobPage() {
 
       const nextJobNum = activeJobsCount + 1;
       const ordinalName = getJobOrdinalName(nextJobNum);
-      const jobSlug = generateJobSlug(
-        form.title.trim(),
-        company?.name || 'Company',
-        form.district || form.location.trim() || 'Theni'
-      );
-
-      const idempotencyKey = `job_post_${companyId}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-      const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
-
-      const now = new Date();
-      const resolvedDeadline = form.deadline || new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+      const payload = JSON.stringify({
+        title: form.title.trim(),
+        description: form.description.trim(),
+        jobType: form.jobType,
+        location: form.location.trim() || form.district || 'Theni',
+        district: form.district || 'Theni',
+        openings: form.openings,
+        experience: form.experience,
+        education: form.education,
+        skills,
+        salaryMin: form.salaryMin,
+        salaryMax: form.salaryMax,
+        salaryType: form.salaryType,
+        isNegotiable: form.isNegotiable,
+        benefits,
+        isWalkIn: form.isWalkIn,
+        walkInDate: form.walkInDate,
+        walkInTime: form.walkInTime,
+        walkInVenue: form.walkInVenue || form.location || 'Company Office',
+        walkInContactPhone: form.walkInContactPhone || company?.phone || '',
+        companyId,
+        deadline: form.deadline,
+      });
+      if (submission.current?.payload !== payload) {
+        submission.current = { payload, key: crypto.randomUUID() };
+      }
 
       // 1. Submit via backend API to enforce authoritative plan limits and verification
       const apiRes = await safeApiFetch<{
@@ -278,119 +291,15 @@ export default function PostJobPage() {
         isDuplicate?: boolean;
       }>('/api/jobs/create', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(idToken ? { 'Authorization': `Bearer ${idToken}` } : {}),
-          'x-idempotency-key': idempotencyKey,
-        },
-        body: JSON.stringify({
-          title: form.title.trim(),
-          description: form.description.trim(),
-          jobType: form.jobType,
-          location: form.location.trim() || form.district || 'Theni',
-          district: form.district || 'Theni',
-          openings: form.openings,
-          experience: form.experience,
-          education: form.education,
-          skills,
-          salaryMin: form.salaryMin,
-          salaryMax: form.salaryMax,
-          salaryType: form.salaryType,
-          isNegotiable: form.isNegotiable,
-          benefits,
-          isPremium: form.isPremium,
-          isUrgent: form.isUrgent,
-          isWalkIn: form.isWalkIn,
-          walkInDate: form.walkInDate,
-          walkInTime: form.walkInTime,
-          walkInVenue: form.walkInVenue || form.location || 'Company Office',
-          walkInContactPhone: form.walkInContactPhone || company?.phone || '',
-          companyId,
-          userId: user?.uid || '',
-          deadline: resolvedDeadline,
-          applicationDeadline: resolvedDeadline,
-          idempotencyKey,
-        }),
+        headers: { ...await sessionHeaders(), 'x-idempotency-key': submission.current.key },
+        body: payload,
       });
 
-      let jobId: string | null = null;
-
-      if (apiRes.ok && apiRes.data?.success && apiRes.data.jobId) {
-        jobId = apiRes.data.jobId;
-      } else {
-        // If the backend returns a handled business/validation rejection, surface it directly
-        if (apiRes.status === 400 || apiRes.status === 401 || apiRes.status === 403) {
-          throw new Error(apiRes.error || apiRes.data?.error || 'Failed to submit job opening.');
-        }
-
-        // Defensive Fallback: If backend encounters cold-start, 0-byte stream, or edge infrastructure timeout (status >= 500 or 0),
-        // and client-side employer is already verified and within plan limits:
-        console.warn('[PostJob] API route unavailable or returned error, executing verified client Firestore fallback:', apiRes.error);
-
-        const fallbackJobPayload = {
-          title: form.title.trim(),
-          slug: jobSlug,
-          description: form.description.trim(),
-          jobType: form.jobType,
-          location: form.location.trim() || form.district || 'Theni',
-          district: form.district || 'Theni',
-          openings: parseInt(form.openings, 10) || 1,
-          experience: form.experience || 'Fresher',
-          education: form.education || 'Any Degree',
-          skills,
-          salaryMin: minSal,
-          salaryMax: maxSal,
-          salary: salaryDisplay,
-          salaryType: form.salaryType,
-          isNegotiable: form.isNegotiable,
-          benefits,
-          isPremium: form.isPremium,
-          isUrgent: form.isUrgent,
-          isWalkIn: form.isWalkIn,
-          walkInDate: form.walkInDate,
-          walkInTime: form.walkInTime,
-          walkInVenue: form.walkInVenue || form.location || 'Company Office',
-          walkInContactPhone: form.walkInContactPhone || company?.phone || '',
-          companyId,
-          business_id: companyId,
-          companyName: company?.name || 'Company',
-          companyLogoUrl: company?.logoUrl || '',
-          companyDistrict: company?.district || form.district || 'Theni',
-          deadline: resolvedDeadline,
-          application_deadline: resolvedDeadline,
-          postedBy: user?.uid,
-          created_by: user?.uid,
-          created_by_role: 'employer',
-          status: 'pending',
-          approvalStatus: 'pending',
-          approval_status: 'pending',
-          isActive: false,
-          viewCount: 0,
-          applicationsCount: 0,
-          jobOrdinal: ordinalName,
-          idempotencyKey,
-          createdAt: serverTimestamp(),
-          created_at: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-          updated_at: serverTimestamp(),
-        };
-
-        jobId = await createDocument('jobs', fallbackJobPayload);
+      if (!apiRes.ok || !apiRes.data?.success || !apiRes.data.jobId) {
+        throw new Error(apiRes.error || apiRes.data?.error || 'Could not submit the job opening.');
       }
-
-      await logActivity({
-        userId: user?.uid || '',
-        userName: user?.displayName || user?.email || 'Employer',
-        action: 'Posted a job listing',
-        target: form.title,
-        targetId: jobId
-      }).catch(() => null);
-
-      await notifyAllAdmins(
-        'New Job Pending Approval 💼',
-        `"${form.title}" posted by ${company?.name || 'Company'} is awaiting review.`,
-        '/admin/jobs',
-      ).catch(() => null);
+      const jobId = apiRes.data.jobId;
+      submission.current = null;
 
       // Save for celebratory modal
       setSuccessJobData({
@@ -441,7 +350,7 @@ export default function PostJobPage() {
           Job Posting Is Locked Awaiting Admin Approval
         </h2>
         <p className="text-xs sm:text-sm text-gray-600 max-w-md mb-6 leading-relaxed">
-          Your <strong>7-day free trial is active</strong>! You have full access to your Dashboard and Website Preview, but publishing job vacancies stays locked until THENIJOBS Admin approves your business profile.
+          Your <strong>{FREE_TRIAL_NAME} is active</strong>. You can use your dashboard and website preview. Job posting requires approval of your business profile.
         </p>
 
         {/* WhatsApp & Call Support Box */}
@@ -464,7 +373,7 @@ export default function PostJobPage() {
                 company,
                 user,
                 featureName: 'Job Vacancy Posting',
-                status: 'Pending Admin Verification (7-Day Free Trial)',
+                status: `Pending Admin Verification (${FREE_TRIAL_NAME})`,
               })}
               target="_blank"
               rel="noopener noreferrer"
@@ -836,8 +745,6 @@ export default function PostJobPage() {
             <div className="space-y-2.5 pt-4 border-t border-gray-100">
               <p className="text-xs font-bold text-gray-500 uppercase tracking-wider">Promotion Badges (Optional)</p>
               {[
-                { key: 'isUrgent', label: '⚡ Mark as Urgent Hiring', desc: 'Highlight vacancy on landing page and daily jobs', bg: '#FFFBEB', color: '#D97706' },
-                { key: 'isPremium', label: '👑 Premium Company Post', desc: 'Distinguished styling with gold verified border', bg: '#EFF6FF', color: '#2563EB' },
               ].map(({ key, label, desc, bg, color }) => {
                 const isChecked = (form as any)[key];
                 return (

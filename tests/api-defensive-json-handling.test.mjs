@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const projectRoot = path.resolve('D:/project/thenijobs-web-main/thenijobs-web-main');
+const projectRoot = process.cwd();
+const source = (file) => fs.readFileSync(path.join(projectRoot, file), 'utf8');
 
 describe('THENIJOBS — Defensive API Request Body & Unexpected End of JSON Prevention Suite', () => {
 
@@ -21,38 +22,19 @@ describe('THENIJOBS — Defensive API Request Body & Unexpected End of JSON Prev
   });
 
   describe('2. OTP Authentication & Registration Endpoints', () => {
-    test('/api/otp/send uses safeReadRequestBody and includes OPTIONS handler', () => {
-      const filePath = path.join(projectRoot, 'src/app/api/otp/send/route.ts');
-      const content = fs.readFileSync(filePath, 'utf8');
-      assert.ok(content.includes('safeReadRequestBody'), '/api/otp/send must use safeReadRequestBody');
-      assert.ok(content.includes('export async function OPTIONS'), '/api/otp/send must provide OPTIONS');
-      assert.ok(content.includes('export async function GET'), '/api/otp/send must provide 405 GET');
-      assert.ok(!content.match(/await\s+request\.json\(\)/), '/api/otp/send must not call raw request.json()');
-    });
-
-    test('/api/otp/verify uses safeReadRequestBody and includes OPTIONS handler', () => {
-      const filePath = path.join(projectRoot, 'src/app/api/otp/verify/route.ts');
-      const content = fs.readFileSync(filePath, 'utf8');
-      assert.ok(content.includes('safeReadRequestBody'), '/api/otp/verify must use safeReadRequestBody');
-      assert.ok(content.includes('export async function OPTIONS'), '/api/otp/verify must provide OPTIONS');
-      assert.ok(content.includes('export async function GET'), '/api/otp/verify must provide 405 GET');
-      assert.ok(!content.match(/await\s+request\.json\(\)/), '/api/otp/verify must not call raw request.json()');
-    });
-
-    test('/api/otp/call uses safeReadRequestBody and safeParseResponse with 2Factor.in', () => {
-      const filePath = path.join(projectRoot, 'src/app/api/otp/call/route.ts');
-      const content = fs.readFileSync(filePath, 'utf8');
-      assert.ok(content.includes('safeReadRequestBody'), '/api/otp/call must use safeReadRequestBody');
-      assert.ok(content.includes('safeParseResponse'), '/api/otp/call must use safeParseResponse');
-      assert.ok(content.includes('export async function OPTIONS'), '/api/otp/call must provide OPTIONS');
-      assert.ok(!content.match(/await\s+request\.json\(\)/), '/api/otp/call must not call raw request.json()');
-    });
+    for (const route of ['send', 'verify', 'call']) {
+      test(`/api/otp/${route} reports that the legacy endpoint is retired`, () => {
+        const content = source(`src/app/api/otp/${route}/route.ts`);
+        assert.match(content, /NextResponse\.json.*status: 410/);
+        assert.doesNotMatch(content, /request\.json|createCustomToken/);
+      });
+    }
 
     test('/api/auth/select-role uses safeReadRequestBody and handles malformed payloads', () => {
       const filePath = path.join(projectRoot, 'src/app/api/auth/select-role/route.ts');
       const content = fs.readFileSync(filePath, 'utf8');
       assert.ok(content.includes('safeReadRequestBody'), '/api/auth/select-role must use safeReadRequestBody');
-      assert.ok(content.includes('export async function OPTIONS'), '/api/auth/select-role must provide OPTIONS');
+      assert.match(content, /verifySession\(request\)/);
     });
 
     test('/api/auth/business-google-login uses safeReadRequestBody', () => {
@@ -74,45 +56,17 @@ describe('THENIJOBS — Defensive API Request Body & Unexpected End of JSON Prev
   });
 
   describe('3. Payment & Gateway Order/Verification Endpoints', () => {
-    test('/api/payment/create-order safely reads request body and safely parses Razorpay response', () => {
-      const filePath = path.join(projectRoot, 'src/app/api/payment/create-order/route.ts');
-      const content = fs.readFileSync(filePath, 'utf8');
-      assert.ok(content.includes('safeReadRequestBody'), 'create-order must use safeReadRequestBody');
-      assert.ok(content.includes('safeParseResponse'), 'create-order must use safeParseResponse');
-      assert.ok(content.includes('export async function OPTIONS'), 'create-order must provide OPTIONS');
-      assert.ok(!content.match(/await\s+request\.json\(\)/), 'create-order must not call raw request.json()');
-    });
-
-    test('/api/payment/verify safely reads request body and provides OPTIONS preflight', () => {
-      const filePath = path.join(projectRoot, 'src/app/api/payment/verify/route.ts');
-      const content = fs.readFileSync(filePath, 'utf8');
-      assert.ok(content.includes('safeReadRequestBody'), 'verify must use safeReadRequestBody');
-      assert.ok(content.includes('export async function OPTIONS'), 'verify must provide OPTIONS');
-      assert.ok(!content.match(/await\s+request\.json\(\)/), 'verify must not call raw request.json()');
-    });
-
-    test('/api/payment/urgent-badge routes safely handle empty and truncated bodies', () => {
-      const createPath = path.join(projectRoot, 'src/app/api/payment/urgent-badge/create-order/route.ts');
-      const verifyPath = path.join(projectRoot, 'src/app/api/payment/urgent-badge/verify/route.ts');
-
-      const createContent = fs.readFileSync(createPath, 'utf8');
-      const verifyContent = fs.readFileSync(verifyPath, 'utf8');
-
-      assert.ok(createContent.includes('safeReadRequestBody'), 'urgent-badge create-order must use safeReadRequestBody');
-      assert.ok(createContent.includes('safeParseResponse'), 'urgent-badge create-order must use safeParseResponse');
-      assert.ok(verifyContent.includes('safeReadRequestBody'), 'urgent-badge verify must use safeReadRequestBody');
-    });
-
-    test('/api/payment/seeker-public-profile routes safely handle empty and truncated bodies', () => {
-      const createPath = path.join(projectRoot, 'src/app/api/payment/seeker-public-profile/create-order/route.ts');
-      const verifyPath = path.join(projectRoot, 'src/app/api/payment/seeker-public-profile/verify/route.ts');
-
-      const createContent = fs.readFileSync(createPath, 'utf8');
-      const verifyContent = fs.readFileSync(verifyPath, 'utf8');
-
-      assert.ok(createContent.includes('safeReadRequestBody'), 'seeker-public-profile create must use safeReadRequestBody');
-      assert.ok(verifyContent.includes('safeReadRequestBody'), 'seeker-public-profile verify must use safeReadRequestBody');
-    });
+    for (const purpose of ['subscription', 'urgent-badge', 'seeker-public-profile']) {
+      test(`${purpose} routes delegate to authenticated, safely parsed checkout handlers`, () => {
+        const directory = purpose === 'subscription' ? 'payment' : `payment/${purpose}`;
+        const handler = source('src/lib/api/paymentRoutes.ts');
+        assert.match(source(`src/app/api/${directory}/create-order/route.ts`), new RegExp(`startCheckout\\(request, '${purpose}'\\)`));
+        assert.match(source(`src/app/api/${directory}/verify/route.ts`), new RegExp(`confirmCheckout\\(request, '${purpose}'\\)`));
+        assert.match(handler, /startCheckout[\s\S]*verifySession\(request\)[\s\S]*safeReadRequestBody/);
+        assert.match(handler, /confirmCheckout[\s\S]*verifySession\(request\)[\s\S]*safeReadRequestBody/);
+        assert.doesNotMatch(handler, /request\.json\(/);
+      });
+    }
 
     test('/api/payment/reconcile and /api/subscription/reconcile safely parse incoming payloads', () => {
       const pReconcile = path.join(projectRoot, 'src/app/api/payment/reconcile/route.ts');

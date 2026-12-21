@@ -1,17 +1,16 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { usePathname } from 'next/navigation';
 import Link from 'next/link';
 import {
-  Loader2, Package, Wrench, MessageCircle, BadgeCheck, ArrowLeft,
+  Loader2, Package, Wrench, MessageCircle, BadgeCheck,
   ExternalLink, MapPin, Sparkles, ShoppingBag, ChevronRight,
   Phone, Share2, Send, CheckCircle2, X, Tag, ShieldCheck,
   Calendar, Layers, Check, Globe, Heart, Scale
 } from 'lucide-react';
 import Header from '@/components/navigation/Header';
 import BottomNav from '@/components/navigation/BottomNav';
-import { resolveCompanyBySlug } from '@/lib/companySlug';
+import type { ServerCompanyData } from '@/lib/seo/publicData';
 import { createLead } from '@/lib/firebase/firestoreService';
 import { useAuth } from '@/hooks/useAuth';
 import PosterStudioModal from '@/components/employer/poster/PosterStudioModal';
@@ -25,32 +24,22 @@ import {
 } from '@/lib/marketplaceStore';
 
 type ItemType = 'product' | 'service';
+type Item = ServerCompanyData['products'][number];
+type Company = Pick<ServerCompanyData, 'id' | 'slug' | 'name' | 'category' | 'logoUrl' | 'address' |
+  'district' | 'taluk' | 'phone' | 'whatsapp' | 'isVerified' | 'landingPublished'>;
 
 export default function MarketplaceItemPageClient({
-  type: typeProp,
-  companySlug: companySlugProp,
-  itemId: itemIdProp,
+  type, company, item, otherItems,
 }: {
-  type: string;
-  companySlug: string;
-  itemId: string;
+  type: ItemType;
+  company: Company;
+  item: Item;
+  otherItems: Item[];
 }) {
-  const pathname = usePathname();
-  const segments = pathname?.split('/').filter(Boolean) || [];
-  const urlType = segments[1] || '';
-  const urlCompanySlug = segments[2] || '';
-  const urlItemId = segments[3] || '';
-
-  const type: ItemType = (urlType === 'service' || urlType === 'product' ? urlType : typeProp) as ItemType;
-  const companySlug = (urlCompanySlug && urlCompanySlug !== '_fallback') ? urlCompanySlug : companySlugProp;
-  const itemId = (urlItemId && urlItemId !== '_fallback') ? urlItemId : itemIdProp;
-
+  const companySlug = company.slug;
+  const itemId = item.id;
   const { user } = useAuth();
 
-  const [company, setCompany] = useState<any | null>(null);
-  const [item, setItem] = useState<any | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [notFoundState, setNotFoundState] = useState(false);
   const [activeImageIndex, setActiveImageIndex] = useState(0);
 
   // Wishlist & Compare State
@@ -88,194 +77,19 @@ export default function MarketplaceItemPageClient({
   }, [itemId]);
 
   useEffect(() => {
-    if (!companySlug || companySlug === '_fallback' || !itemId || itemId === '_fallback') return;
+    addRecentlyViewed({
+      id: item.id, type, name: item.name, price: item.price || item.startingPrice || null,
+      priceRange: item.priceRange || null, unit: item.unit, availability: item.availability,
+      category: item.category || company.category, imageUrl: item.imageUrl || company.logoUrl || null,
+      description: item.description, companyName: company.name, companySlug: company.slug,
+      district: company.district, phone: company.phone, whatsapp: company.whatsapp || company.phone,
+      isVerified: company.isVerified,
+    });
+  }, [company, item, type]);
 
-    async function loadItem() {
-      try {
-        setLoading(true);
-        setNotFoundState(false);
-
-        const docData: any = await resolveCompanyBySlug(companySlug, { includeNameMatch: true });
-        if (!docData) {
-          setNotFoundState(true);
-          setLoading(false);
-          return;
-        }
-
-        const list: any[] = Array.isArray(docData[type === 'service' ? 'services' : 'products'])
-          ? docData[type === 'service' ? 'services' : 'products']
-          : [];
-        const found = list.find((entry: any) => entry && typeof entry === 'object' && entry.id === itemId);
-
-        if (!found) {
-          setNotFoundState(true);
-          setLoading(false);
-          return;
-        }
-
-        setCompany(docData);
-        setItem(found);
-
-        // Record to Recently Viewed
-        addRecentlyViewed({
-          id: itemId,
-          type,
-          name: found.name || found.title || (type === 'service' ? 'Service' : 'Product'),
-          price: found.price || found.startingPrice || null,
-          priceRange: found.priceRange || null,
-          unit: found.unit,
-          availability: found.availability,
-          category: found.category || docData.category,
-          imageUrl: found.imageUrl || (Array.isArray(found.images) && found.images[0]) || docData.logoUrl || null,
-          description: found.description || found.desc || '',
-          companyName: docData.name,
-          companySlug: docData.slug || companySlug,
-          district: docData.district || 'Theni',
-          phone: docData.phone,
-          whatsapp: docData.whatsapp || docData.phone,
-          isVerified: docData.verificationStatus === 'verified' || docData.isVerified === true,
-        });
-      } catch (err) {
-        console.error('Error loading marketplace item:', err);
-        setNotFoundState(true);
-      } finally {
-        setLoading(false);
-      }
-    }
-
-    loadItem();
-  }, [type, companySlug, itemId]);
-
-  // Client-side SEO enhancement
-  useEffect(() => {
-    if (!company || !item) return;
-
-    const itemName = item.name || item.title || (type === 'service' ? 'Service' : 'Product');
-    const companyName = company.name || '';
-    const district = company.district || '';
-    const description = item.description || item.desc || '';
-    const imageUrl = item.imageUrl || (Array.isArray(item.images) && item.images[0]) || company.logoUrl || '';
-    const canonicalUrl = `https://www.thenijobs.com/marketplace/${type}/${companySlug}/${itemId}`;
-
-    const title = `${itemName} — ${companyName} | THENIJOBS Marketplace`;
-    document.title = title;
-
-    const setMeta = (name: string, content: string, property?: boolean) => {
-      if (!content) return;
-      const attr = property ? 'property' : 'name';
-      let tag = document.querySelector(`meta[${attr}="${name}"]`) as HTMLMetaElement | null;
-      if (!tag) {
-        tag = document.createElement('meta');
-        tag.setAttribute(attr, name);
-        document.head.appendChild(tag);
-      }
-      tag.setAttribute('content', content);
-    };
-
-    const setLink = (rel: string, href: string) => {
-      if (!href) return;
-      let link = document.querySelector(`link[rel="${rel}"]`) as HTMLLinkElement | null;
-      if (!link) {
-        link = document.createElement('link');
-        link.setAttribute('rel', rel);
-        document.head.appendChild(link);
-      }
-      link.setAttribute('href', href);
-    };
-
-    const metaDesc = (description || `${itemName} offered by ${companyName} in ${district || 'Theni'}, Tamil Nadu — view on THENIJOBS Marketplace.`).substring(0, 160);
-
-    setMeta('description', metaDesc);
-    setMeta('robots', 'index, follow');
-    setLink('canonical', canonicalUrl);
-
-    setMeta('og:title', title, true);
-    setMeta('og:description', metaDesc, true);
-    setMeta('og:type', 'product', true);
-    setMeta('og:url', canonicalUrl, true);
-    setMeta('og:site_name', 'THENIJOBS', true);
-    if (imageUrl) setMeta('og:image', imageUrl, true);
-
-    setMeta('twitter:card', 'summary_large_image');
-    setMeta('twitter:title', title);
-    setMeta('twitter:description', metaDesc);
-    if (imageUrl) setMeta('twitter:image', imageUrl);
-
-    const price = item.price || item.startingPrice || null;
-    const jsonLd: Record<string, any> = {
-      '@context': 'https://schema.org',
-      '@type': type === 'service' ? 'Service' : 'Product',
-      name: itemName,
-      description: description || undefined,
-      image: imageUrl || undefined,
-      ...(type === 'product'
-        ? {
-            offers: {
-              '@type': 'Offer',
-              price: price ? String(price) : undefined,
-              priceCurrency: price ? 'INR' : undefined,
-              availability: item.availability === 'out_of_stock' ? 'https://schema.org/OutOfStock' : 'https://schema.org/InStock',
-              url: canonicalUrl,
-            },
-          }
-        : {
-            provider: {
-              '@type': 'LocalBusiness',
-              name: companyName,
-            },
-            areaServed: item.serviceArea || district || 'Theni District',
-          }),
-    };
-
-    const cleanJsonLd = JSON.parse(JSON.stringify(jsonLd));
-    let scriptTag = document.getElementById('marketplace-item-jsonld') as HTMLScriptElement | null;
-    if (!scriptTag) {
-      scriptTag = document.createElement('script');
-      scriptTag.id = 'marketplace-item-jsonld';
-      scriptTag.type = 'application/ld+json';
-      document.head.appendChild(scriptTag);
-    }
-    scriptTag.textContent = JSON.stringify(cleanJsonLd);
-
-    return () => {
-      document.getElementById('marketplace-item-jsonld')?.remove();
-      document.querySelector('link[rel="canonical"]')?.remove();
-    };
-  }, [company, item, type, companySlug, itemId]);
-
-  if (loading) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-screen bg-[#F8FAFC] text-[#111827]">
-        <Loader2 size={36} className="text-[#2563EB] animate-spin mb-4" />
-        <p className="text-sm text-slate-500 font-medium">Loading listing details...</p>
-      </div>
-    );
-  }
-
-  if (notFoundState || !company || !item) {
-    return (
-      <main className="min-h-screen bg-[#F8FAFC] text-[#111827]" style={{ fontFamily: "'Inter', sans-serif" }}>
-        <Header />
-        <div className="flex flex-col items-center justify-center min-h-[70vh] px-6 text-center">
-          <div className="w-20 h-20 rounded-3xl bg-gray-100 flex items-center justify-center mb-5">
-            {type === 'service' ? <Wrench size={36} className="text-gray-300" /> : <Package size={36} className="text-gray-300" />}
-          </div>
-          <h1 className="text-2xl font-bold text-gray-900 mb-2">Listing Not Found</h1>
-          <p className="text-sm text-gray-500 max-w-md mb-6 leading-relaxed">
-            This product or service is no longer listed, or the link is incorrect.
-          </p>
-          <Link href="/marketplace" className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 transition-colors">
-            <ArrowLeft size={15} /> Back to Marketplace
-          </Link>
-        </div>
-        <BottomNav />
-      </main>
-    );
-  }
-
-  const isVerified = company.verificationStatus === 'verified' || company.isVerified === true;
-  const itemName = item.name || item.title || (type === 'service' ? 'Service' : 'Product');
-  const description = item.description || item.desc || '';
+  const isVerified = company.isVerified;
+  const itemName = item.name;
+  const description = item.description;
   
   // Image gallery compilation
   const galleryImages: string[] = [];
@@ -292,9 +106,7 @@ export default function MarketplaceItemPageClient({
   const directPhone = company.phone || company.whatsapp || '';
 
   // Actual listing URL embedded directly in the WhatsApp message
-  const listingUrl = typeof window !== 'undefined'
-    ? `${window.location.origin}/marketplace/${type}/${company.slug || companySlug}/${itemId}`
-    : `https://www.thenijobs.com/marketplace/${type}/${company.slug || companySlug}/${itemId}`;
+  const listingUrl = `https://www.thenijobs.com/marketplace/${type}/${companySlug}/${itemId}`;
 
   const waMessage = type === 'service'
     ? `Hello ${company.name}, I am interested in your service "${itemName}" listed on THENIJOBS Marketplace.\nListing: ${listingUrl}\nPlease share pricing and availability.`
@@ -307,17 +119,12 @@ export default function MarketplaceItemPageClient({
     ? (startingPriceFormatted || priceFormatted || (item.pricingType ? `Pricing: ${item.pricingType}` : 'Rate on inquiry'))
     : (priceFormatted ? `${priceFormatted}${item.unit ? ` / ${item.unit}` : ''}` : item.priceRange || 'Price on request');
 
-  const otherItems: any[] = (Array.isArray(company[type === 'service' ? 'services' : 'products'])
-    ? company[type === 'service' ? 'services' : 'products']
-    : []
-  ).filter((entry: any) => entry && typeof entry === 'object' && entry.id !== itemId).slice(0, 4);
-
   const itemPosterData: PosterData | null = (company && item) ? {
     id: itemId,
     type: type as 'product' | 'service',
     title: itemName,
     companyName: company.name,
-    companyLogoUrl: company.logoUrl || company.logo,
+    companyLogoUrl: company.logoUrl,
     category: item.category || company.category || (type === 'service' ? 'Professional Service' : 'Retail Product'),
     location: company.address || company.district || 'Theni District',
     district: company.district || 'Theni District',
@@ -332,7 +139,7 @@ export default function MarketplaceItemPageClient({
     ],
     publicUrl: listingUrl,
     isVerified: isVerified,
-    isFeatured: true,
+    isFeatured: item.featured,
     itemPrice: priceLabel,
   } : null;
 
@@ -374,6 +181,7 @@ export default function MarketplaceItemPageClient({
         customerName: customerName.trim(),
         phone: customerPhone.trim(),
         customerPhone: customerPhone.trim(),
+        customerEmail,
         message: inquiryMessage.trim() || `Inquiry for ${itemName} on THENIJOBS Marketplace: ${listingUrl}`,
         service: `${type === 'service' ? 'Service' : 'Product'}: ${itemName}`,
         source: `marketplace_${type}_inquiry`,
@@ -407,7 +215,7 @@ export default function MarketplaceItemPageClient({
       availability: item.availability,
       category: item.category || company.category,
       imageUrl: item.imageUrl || (Array.isArray(item.images) && item.images[0]) || company.logoUrl || null,
-      description: item.description || item.desc || '',
+      description: item.description,
       companyName: company.name,
       companySlug: company.slug || companySlug,
       district: company.district || 'Theni',
@@ -563,7 +371,7 @@ export default function MarketplaceItemPageClient({
 
             {/* Badges */}
             <div className="absolute top-4 right-4 flex items-center gap-2">
-              {item.availability && (
+              {['out_of_stock', 'made_to_order', 'in_stock'].includes(item.availability) && (
                 <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold backdrop-blur-md shadow-xs ${
                   item.availability === 'out_of_stock'
                     ? 'bg-red-500/90 text-white'
@@ -720,6 +528,7 @@ export default function MarketplaceItemPageClient({
               </div>
 
               {/* Company Website Link */}
+              {company.landingPublished && (
               <div className="pt-2 text-center sm:text-left">
                 <Link
                   href={`/${company.slug || companySlug}`}
@@ -728,6 +537,7 @@ export default function MarketplaceItemPageClient({
                   <ExternalLink size={13} /> {lang === 'ta' ? 'நிறுவனத்தின் அதிகாரப்பூர்வ தளத்திற்கு செல்லவும்' : `Visit ${company.name}'s Official Website`}
                 </Link>
               </div>
+              )}
             </div>
           </div>
         </div>
@@ -747,7 +557,7 @@ export default function MarketplaceItemPageClient({
               </Link>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {otherItems.map((other: any) => {
+              {otherItems.map(other => {
                 const otherPrice = other.price ? `₹${Number(other.price).toLocaleString('en-IN')}` : (other.startingPrice ? `Starts ₹${Number(other.startingPrice).toLocaleString('en-IN')}` : other.priceRange || '');
                 return (
                   <Link

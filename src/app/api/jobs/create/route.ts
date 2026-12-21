@@ -1,9 +1,14 @@
+import { createHash } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
-import { getAdminFirestore, getAdminAuth, syncClockSkew } from '@/lib/firebase/firebaseAdmin';
+import { getAdminFirestore } from '@/lib/firebase/firebaseAdmin';
+import { isDocumentId, verifySession } from '@/lib/api/session';
+import { canManageCompanyJobs } from '@/lib/business/companyAccess';
 import { computeSubscriptionState } from '@/lib/subscriptionService';
 import { getActiveJobPostingLimit, isUnlimited } from '@/lib/plans';
 import { generateJobSlug } from '@/lib/seo/jobSlug';
 import { safeReadRequestBody } from '@/lib/api/safeResponse';
+import { jobDeadline, renewedJobDeadlines } from '@/lib/seo/expiredJobUtils';
+import { reserveJobSlug } from '@/lib/firebase/jobPublication';
 
 const JSON_HEADERS = {
   'Content-Type': 'application/json; charset=utf-8',
@@ -15,7 +20,7 @@ const JSON_HEADERS = {
  */
 function isValidDateString(dateStr: unknown): boolean {
   if (typeof dateStr !== 'string') return false;
-  return /^\d{4}-\d{2}-\d{2}$/.test(dateStr.trim());
+  return /^\d{4}-\d{2}-\d{2}$/.test(dateStr) && jobDeadline({ deadline: dateStr }) !== null;
 }
 
 export async function POST(request: NextRequest) {
@@ -29,8 +34,9 @@ export async function POST(request: NextRequest) {
   };
 
   try {
-    // 1. Proactively adjust system clock skew to avoid OAuth JWT rejection
-    await syncClockSkew().catch(() => 0);
+    const session = await verifySession(request);
+    if (!session.authorized) return session.response;
+    const authenticatedUid = session.uid;
 
     // 2. Safe Body Parsing (prevents SyntaxError crashes on empty/malformed streams)
     const body = await safeReadRequestBody<any>(request, {});
@@ -50,94 +56,37 @@ export async function POST(request: NextRequest) {
       salaryType = 'monthly',
       isNegotiable = false,
       benefits = [],
-      isPremium = false,
-      isUrgent = false,
       isWalkIn = false,
       walkInDate,
       walkInTime,
       walkInVenue,
       walkInContactPhone,
       companyId,
-      userId,
       deadline,
       applicationDeadline,
       idempotencyKey: bodyIdempotencyKey,
     } = body || {};
 
-    const idempotencyKey =
-      request.headers.get('x-idempotency-key') || bodyIdempotencyKey || null;
+    const providedKey: unknown = request.headers.get('x-idempotency-key') || bodyIdempotencyKey;
+    const idempotencyKey = typeof providedKey === 'string' && /^[a-z0-9_-]{1,180}$/i.test(providedKey) ? providedKey : null;
 
     // 3. Request Field Validation
-    if (!title || typeof title !== 'string' || !title.trim()) {
+    if (typeof title !== 'string' || !title.trim() || title.trim().length > 150) {
       return NextResponse.json(
-        { success: false, error: 'Job title is required.', correlationId },
+        { success: false, error: 'Enter a job title of up to 150 characters.', correlationId },
         { status: 400, headers: responseHeaders }
       );
     }
 
-    if (!companyId || typeof companyId !== 'string') {
+    if (!isDocumentId(companyId)) {
       return NextResponse.json(
         { success: false, error: 'Company ID is required.', correlationId },
         { status: 400, headers: responseHeaders }
       );
     }
 
-    // 4. Server-Side Authentication & Session Verification
-    const authHeader = request.headers.get('authorization') || '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-
-    let authenticatedUid: string | null = null;
-
-    if (token) {
-      try {
-        const auth = getAdminAuth();
-        const decoded = await auth.verifyIdToken(token);
-        authenticatedUid = decoded.uid;
-      } catch (adminAuthErr: any) {
-        // Fallback: Verify ID Token via Google Identity Toolkit REST API
-        try {
-          const apiKey = process.env.NEXT_PUBLIC_FIREBASE_API_KEY;
-          if (apiKey) {
-            const verifyRes = await fetch(
-              `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${apiKey}`,
-              {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ idToken: token }),
-              }
-            );
-            const verifyData = await verifyRes.json().catch(() => null);
-            if (verifyRes.ok && verifyData?.users?.[0]?.localId) {
-              authenticatedUid = verifyData.users[0].localId;
-            }
-          }
-        } catch {
-          // Token verification failed across both paths
-        }
-      }
-    }
-
-    // If caller could not be authenticated via Bearer token:
-    // In production, strictly enforce Bearer token verification.
-    // In test or development environments without live Google Auth tokens, accept verified userId.
-    if (!authenticatedUid) {
-      const isTestOrDev = process.env.NODE_ENV !== 'production' || !process.env.FIREBASE_SERVICE_ACCOUNT_KEY;
-      if (isTestOrDev && userId && typeof userId === 'string') {
-        authenticatedUid = userId;
-      } else {
-        return NextResponse.json(
-          {
-            success: false,
-            error: 'Authentication required. Please sign in to post a job listing.',
-            correlationId,
-          },
-          { status: 401, headers: responseHeaders }
-        );
-      }
-    }
-
     // 5. Firebase Admin Firestore Access
-    let db: any;
+    let db;
     try {
       db = getAdminFirestore();
     } catch (dbInitErr: any) {
@@ -146,15 +95,21 @@ export async function POST(request: NextRequest) {
         {
           success: false,
           error: 'Backend database service is temporarily unavailable. Please retry in a moment.',
-          details: dbInitErr?.message,
           correlationId,
         },
         { status: 503, headers: responseHeaders }
       );
     }
 
-    // 6. Fetch Company Record
-    const companyDoc = await db.collection('companies').doc(companyId).get();
+    const jobs = db.collection('jobs');
+    const jobRef = idempotencyKey
+      ? jobs.doc(createHash('sha256').update(JSON.stringify([authenticatedUid, companyId, idempotencyKey])).digest('hex'))
+      : jobs.doc();
+    return await db.runTransaction(async (transaction) => {
+    const [companyDoc, userDoc] = await Promise.all([
+      transaction.get(db.collection('companies').doc(companyId)),
+      transaction.get(db.collection('users').doc(authenticatedUid)),
+    ]);
     if (!companyDoc.exists) {
       return NextResponse.json(
         { success: false, error: 'Company record not found.', correlationId },
@@ -165,51 +120,21 @@ export async function POST(request: NextRequest) {
     const companyData = companyDoc.data()!;
 
     // 7. Verify Company Ownership or Authorization Server-Side
-    const userDoc = await db.collection('users').doc(authenticatedUid).get();
-    const userData = userDoc.exists ? userDoc.data() : null;
-
-    const isOwner = companyData.ownerId === authenticatedUid || companyData.ownerId === userId;
-    const isLinkedUser = userData?.companyId === companyId;
-    const isOwnerEmail = Boolean(
-      companyData.ownerEmail &&
-      userData?.email &&
-      companyData.ownerEmail.toLowerCase() === userData.email.toLowerCase()
-    );
-    const isEmployee = Array.isArray(companyData.employeeIds) && (
-      companyData.employeeIds.includes(authenticatedUid) || companyData.employeeIds.includes(userId)
-    );
-
-    if (!isOwner && !isLinkedUser && !isOwnerEmail && !isEmployee) {
-      console.warn(`[API Create Job ${correlationId}] Unauthorized attempt: user ${userId} tried to post for company ${companyId}`);
+    if (!canManageCompanyJobs(authenticatedUid, userDoc.data(), companyData)) {
       return NextResponse.json(
-        { success: false, error: 'You are not authorized to post jobs for this company.', correlationId },
+        { success: false, error: 'Job posting requires membership in an approved company in good standing.', locked: true, correlationId },
         { status: 403, headers: responseHeaders }
       );
     }
 
-    // Self-heal: If user is verified authorized but company ownerId was unassigned/guest, sync ownerId
-    if (!isOwner && (isLinkedUser || isOwnerEmail)) {
-      await db.collection('companies').doc(companyId).update({
-        ownerId: authenticatedUid,
-        updatedAt: new Date(),
-      }).catch(() => {});
+    const existing = idempotencyKey ? await transaction.get(jobRef) : null;
+    if (existing?.exists) {
+      return NextResponse.json({
+        success: true, jobId: jobRef.id, slug: existing.data()?.slug, isDuplicate: true, correlationId,
+      }, { headers: responseHeaders });
     }
 
-    // 8. Enforce Admin Approval Requirement for Job Posting
-    const isCompanyVerified = companyData.verificationStatus === 'verified' || companyData.isVerified === true;
-    if (!isCompanyVerified) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: 'Job posting is locked until your business profile is verified and approved by THENIJOBS Admin. Please contact support on WhatsApp to request approval.',
-          locked: true,
-          correlationId,
-        },
-        { status: 403, headers: responseHeaders }
-      );
-    }
-
-    // 9. Compute Subscription State
+    // Enforce the same subscription gate as the employer portal.
     const subState = computeSubscriptionState(companyData as any);
     if (!subState.isAccessAllowed) {
       return NextResponse.json(
@@ -225,14 +150,13 @@ export async function POST(request: NextRequest) {
 
     // 10. Enforce Authoritative Active Job Posting Limit
     const activeJobsLimit = getActiveJobPostingLimit(subState.plan);
-    const activeJobsQuery = await db.collection('jobs')
+    const activeJobsQuery = isUnlimited(activeJobsLimit) ? null : await transaction.get(jobs
       .where('companyId', '==', companyId)
       .where('isActive', '==', true)
-      .get();
+      .limit(Math.max(1, activeJobsLimit)));
 
-    const currentActiveJobs = activeJobsQuery.size;
-
-    if (!isUnlimited(activeJobsLimit) && currentActiveJobs >= activeJobsLimit) {
+    const currentActiveJobs = activeJobsQuery?.size ?? 0;
+    if (activeJobsQuery && currentActiveJobs >= activeJobsLimit) {
       return NextResponse.json(
         {
           success: false,
@@ -248,11 +172,11 @@ export async function POST(request: NextRequest) {
 
     // 11. Idempotency & Accidental Duplicate Prevention
     if (idempotencyKey) {
-      const existingKeyQuery = await db.collection('jobs')
+      const existingKeyQuery = await transaction.get(jobs
         .where('companyId', '==', companyId)
+        .where('postedBy', '==', authenticatedUid)
         .where('idempotencyKey', '==', idempotencyKey)
-        .limit(1)
-        .get();
+        .limit(1));
 
       if (!existingKeyQuery.empty) {
         const existingDoc = existingKeyQuery.docs[0];
@@ -272,12 +196,11 @@ export async function POST(request: NextRequest) {
     }
 
     // Check for identical pending job submitted within the last 60 seconds (double-click safeguard)
-    const recentDuplicateQuery = await db.collection('jobs')
+    const recentDuplicateQuery = await transaction.get(jobs
       .where('companyId', '==', companyId)
       .where('title', '==', title.trim())
       .where('status', '==', 'pending')
-      .limit(1)
-      .get();
+      .limit(1));
 
     if (!recentDuplicateQuery.empty) {
       const recentDoc = recentDuplicateQuery.docs[0];
@@ -333,16 +256,23 @@ export async function POST(request: NextRequest) {
       salaryDisplay = `Up to ₹${maxSal.toLocaleString('en-IN')} / ${normalizedSalaryType}`;
     }
 
-    const jobSlug = generateJobSlug(
+    const baseSlug = generateJobSlug(
       title.trim(),
       companyData.name || 'Company',
-      district || location.trim() || 'Theni'
+      String(district || location || 'Theni').trim()
     );
-
     const now = new Date();
-    const defaultDeadline = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+    const defaultDeadline = renewedJobDeadlines(30, now).deadline;
     const candidateDeadline = deadline || applicationDeadline;
-    const resolvedDeadline = isValidDateString(candidateDeadline) ? candidateDeadline : defaultDeadline;
+    if (candidateDeadline && (!isValidDateString(candidateDeadline) ||
+        jobDeadline({ deadline: candidateDeadline })!.getTime() < now.getTime())) {
+      return NextResponse.json(
+        { success: false, error: 'Enter a valid application deadline that has not passed.', correlationId },
+        { status: 400, headers: responseHeaders },
+      );
+    }
+    const resolvedDeadline = candidateDeadline || defaultDeadline;
+    const jobSlug = await reserveJobSlug(db, transaction, jobRef.id, baseSlug);
 
     const parsedOpenings = Math.max(1, parseInt(String(openings), 10) || 1);
 
@@ -363,8 +293,8 @@ export async function POST(request: NextRequest) {
       salaryType: normalizedSalaryType,
       isNegotiable: Boolean(isNegotiable),
       benefits: Array.isArray(benefits) ? benefits.map(b => String(b).trim()).filter(Boolean) : [],
-      isPremium: Boolean(isPremium),
-      isUrgent: Boolean(isUrgent),
+      isPremium: false,
+      isUrgent: false,
       isWalkIn: Boolean(isWalkIn),
       walkInDate: walkInDate || '',
       walkInTime: walkInTime || '',
@@ -393,26 +323,29 @@ export async function POST(request: NextRequest) {
       updated_at: now,
     };
 
-    const docRef = await db.collection('jobs').add(jobPayload);
-
-    console.info(`[API Create Job ${correlationId}] Successfully created job doc=${docRef.id} for company=${companyId}`);
+    transaction.create(jobRef, jobPayload);
+    transaction.create(db.collection('notifications').doc(`job_review_${jobRef.id}`), {
+      userId: 'admin', type: 'system', title: 'New job pending review',
+      message: `${jobPayload.title} was submitted for review.`, actionUrl: '/admin/jobs', read: false, createdAt: now,
+    });
 
     return NextResponse.json(
       {
         success: true,
-        jobId: docRef.id,
+        jobId: jobRef.id,
         slug: jobSlug,
         message: 'Job submitted successfully and queued for admin review.',
         correlationId,
       },
       { status: 200, headers: responseHeaders }
     );
+    });
   } catch (error: any) {
     console.error(`[API Create Job ${correlationId}] Uncaught error:`, error?.message || error);
     return NextResponse.json(
       {
         success: false,
-        error: error?.message || 'An unexpected error occurred while creating the job posting.',
+        error: 'An unexpected error occurred while creating the job posting.',
         correlationId,
       },
       { status: 500, headers: responseHeaders }

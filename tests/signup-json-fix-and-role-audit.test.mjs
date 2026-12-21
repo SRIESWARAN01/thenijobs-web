@@ -19,19 +19,17 @@ test('THENIJOBS — Signup API JSON Parsing & Role Workflow Audit Suite', async 
 
     // Forbidden escalation check
     assert.ok(
-      content.includes("role === 'admin'") && content.includes("role === 'super_admin'"),
+      content.includes("role !== 'job_seeker' && role !== 'business_owner'"),
       'select-role route must prohibit self-escalation to admin and super_admin'
     );
 
     // JSON header invariant
     assert.ok(
-      content.includes("'Content-Type': 'application/json") || content.includes('JSON_HEADERS'),
-      'select-role route must explicitly guarantee application/json content-type header'
+      content.includes('NextResponse.json('),
+      'select-role route must return structured JSON'
     );
 
-    // GET and OPTIONS handlers
-    assert.ok(content.includes('export async function GET'), 'select-role route must export GET handler with 405');
-    assert.ok(content.includes('export async function OPTIONS'), 'select-role route must export OPTIONS handler');
+    assert.match(content, /verifySession\(request\)/);
   });
 
   await t.test('2. AuthContext assignUserRole safe response parsing invariant', () => {
@@ -41,27 +39,21 @@ test('THENIJOBS — Signup API JSON Parsing & Role Workflow Audit Suite', async 
 
     // Ensures assignUserRole uses safe response parsing
     assert.ok(
-      content.includes('safeParseResponse') || (content.includes('await res.text()') && content.includes('JSON.parse(rawText)')),
-      'assignUserRole must use safeParseResponse or safe text parsing to prevent "Unexpected end of JSON input"'
+      content.includes('safeApiFetch<{ success: boolean }>(\'/api/auth/select-role\''),
+      'assignUserRole must safely parse the role API response'
     );
 
-    // Ensures client-side fallback exists
-    assert.ok(
-      content.includes('fallbackDoc') || content.includes('client-side Firestore fallback'),
-      'assignUserRole must provide authenticated client-side Firestore fallback if API route is unavailable'
-    );
+    assert.doesNotMatch(content, /fallbackDoc/);
   });
 
-  await t.test('3. Login page OTP endpoints safe response parsing invariant', () => {
+  await t.test('3. Login page confirms a Firebase-issued code before completing phone sign-in', () => {
     const loginPath = path.join(projectRoot, 'src', 'app', 'login', 'page.tsx');
     assert.ok(fs.existsSync(loginPath), 'src/app/login/page.tsx must exist');
     const content = fs.readFileSync(loginPath, 'utf8');
 
-    // OTP functions must not use raw await res.json() without safe text parsing
-    assert.ok(
-      content.includes('await res.text()') && content.includes('JSON.parse(rawText)'),
-      'Login page OTP handlers must use safe text parsing to prevent unexpected end of JSON input'
-    );
+    assert.match(content, /signInWithPhoneNumber\(auth,/);
+    assert.match(content, /confirmation\.current\.confirm\(fullCode\)/);
+    assert.doesNotMatch(content, /fetch\(['"]\/api\/otp/);
   });
 
   await t.test('4. Admin Job Seekers Dossier & Digital Pass feature availability', () => {

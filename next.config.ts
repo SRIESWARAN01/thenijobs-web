@@ -38,6 +38,11 @@ const nextConfig: NextConfig = {
         permanent: true,
       },
       {
+        source: '/company',
+        destination: '/businesses',
+        permanent: true,
+      },
+      {
         source: '/companies/:slug+',
         destination: '/company/:slug+',
         permanent: true,

@@ -12,7 +12,7 @@ const masterHeader = `# THENIJOBS — THE DEFINITIVE ALL-IN-ONE MASTER APPLICATI
 > **Platform:** THENIJOBS (The Unified Hyperlocal Job Portal, Business Directory, Service Marketplace & Digital Website Builder)  
 > **Jurisdiction:** Theni District (Theni, Periyakulam, Uthamapalayam, Bodinayakanur, Andipatti) & South Tamil Nadu Corridors (Madurai, Dindigul)  
 > **Production URLs:** [https://www.thenijobs.com](https://www.thenijobs.com) (Canonical Primary) | [https://www.thenijobs.in](https://www.thenijobs.in)  
-> **Official Helplines:** +91 93605 19460 / +91 70948 26886 | **Support:** info@thenijobs.com / support@thenijobs.com  
+> **Official Helplines:** +91 93605 19460 / +91 70948 26586 | **Support:** info@thenijobs.com / support@thenijobs.com  
 > **Headquarters:** North Street, A.M. Patty, Uthamapalayam, Theni District, Tamil Nadu - 625533, India  
 > **System Status:** **100% PRODUCTION READY (159/159 Node Unit/Integration Tests Passing, 15/15 Flutter Mobile Tests Passing, 0 TypeScript Errors, 0 ESLint Errors)**  
 > **Audit Date:** October 2026 Production Release  

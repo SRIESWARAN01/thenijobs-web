@@ -1,4 +1,4 @@
-import LocationJobPageClient from '@/components/seo/LocationJobPageClient';
+import LocationJobs from '@/components/seo/LocationJobs';
 import { createLocationMetadata } from '@/lib/seo/locationPageFactory';
 import { generateBreadcrumbSchema } from '@/lib/seo/jobSchema';
 import { toJsonLdScript } from '@/lib/seo/jsonLd';
@@ -18,7 +18,7 @@ export default function TheniJobsPage() {
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: toJsonLdScript(breadcrumbSchema) }}
       />
-      <LocationJobPageClient locationSlug="theni" />
+      <LocationJobs locationSlug="theni" />
     </>
   );
 }

@@ -1,120 +1,42 @@
-import { notFound } from 'next/navigation';
-import CompanyProfilePageClient from './CompanyProfilePageClient';
-import { getAllCompanySlugsServer, getCompanyBySlugServer } from '@/lib/firebase/firestoreServer';
+import type { Metadata } from 'next';
+import { notFound, permanentRedirect } from 'next/navigation';
+import { connection } from 'next/server';
+import { getCompanyBySlugServer, getCompanyPageContent } from '@/lib/firebase/firestoreServer';
 import { generateBreadcrumbSchema } from '@/lib/seo/schemas';
 import { generateCompanySEO, generateCompanySchema, canonicalCompanyUrl } from '@/lib/seo/seoEngine';
 import { toJsonLdScript } from '@/lib/seo/jsonLd';
-import { slugify } from '@/lib/seo/jobSlug';
-import type { Metadata } from 'next';
+import CompanyProfileClient from './CompanyProfileClient';
 
-const STATIC_COMPANY_SLUGS = [
-  // TRUST-1: the showcase slugs were removed. A read-only query on 2026-09-05 confirmed none
-  // of the 13 existed in Firestore, so they generated pages for companies that do not exist:
-  // three rendered invented businesses from sampleCompanies.ts and ten rendered an empty
-  // not-found shell, each at three URLs. Real companies come from getAllCompanySlugsServer()
-  // below. '_fallback' stays because vercel.json rewrites unknown slugs to it.
-  '_fallback',
-];
+type Props = { params: Promise<{ slug: string }> };
 
-export async function generateStaticParams() {
-  const dynamicSlugs = await getAllCompanySlugsServer().catch(() => []);
-  const allSlugs = Array.from(new Set([...STATIC_COMPANY_SLUGS, ...dynamicSlugs]));
-  return allSlugs.map((slug) => ({ slug }));
+async function load({ params }: Props) {
+  await connection();
+  const { slug } = await params;
+  const company = await getCompanyBySlugServer(slug);
+  if (!company) notFound();
+  if (slug !== company.slug) permanentRedirect(`/company/${company.slug}`);
+  return company;
 }
 
-/**
- * SEO-CRITICAL: Server-side metadata generation using REAL Firebase company data.
- * Google crawlers receive the actual company name, description, category, and logo
- * in the HTML <head>, not a slug-to-title guess.
- */
-export async function generateMetadata({
-  params,
-}: {
-  params: Promise<{ slug: string }>;
-}): Promise<Metadata> {
-  const { slug } = await params;
-
-  // For the fallback shell, use generic metadata
-  if (slug === '_fallback') {
-    return {
-      title: 'Company Profile | THENIJOBS',
-      description: "View verified company profiles, job openings, reviews, and services on THENIJOBS — Tamil Nadu's leading local job platform.",
-      robots: { index: false, follow: true },
-    };
-  }
-
-  // Fetch real company data from Firebase
-  const company = await getCompanyBySlugServer(slug).catch(() => null);
-
-  if (company) {
-    // Use the centralized SEO engine with real data
-    return generateCompanySEO(company);
-  }
-
-  // Graceful metadata fallback: allow client-side hydration while preventing invalid indexing
-  const readableName = slug
-    .replace(/-/g, ' ')
-    .replace(/\b\w/g, (c: string) => c.toUpperCase());
-
-  return {
-    title: `${readableName} | Business Profile | THENIJOBS`,
-    description: `View company profile, verified contact details, products, and services for ${readableName} on THENIJOBS.`,
-    alternates: {
-      canonical: `https://www.thenijobs.com/company/${slug}`,
-    },
-    robots: {
-      index: false,
-      follow: true,
-    },
-  };
+export async function generateMetadata(props: Props): Promise<Metadata> {
+  return generateCompanySEO(await load(props));
 }
 
-export default async function CompanyProfilePage({
-  params,
-}: {
-  params: Promise<{ slug: string }>;
-}) {
-  const { slug } = await params;
-
-  // Fetch real company data for server-side structured data
-  const company = await getCompanyBySlugServer(slug).catch(() => null);
-
-  if (!company) {
-    // Graceful fallback to client-side resolver (handles newly approved companies,
-    // custom IDs, and unindexed slugs without throwing a 404 page)
-    return <CompanyProfilePageClient slug={slug} />;
-  }
-
-  const displayName = company.name || slug
-    .replace(/-/g, ' ')
-    .replace(/\b\w/g, (c: string) => c.toUpperCase());
-
-  // Breadcrumb with real company name and correct link to /businesses
-  const breadcrumbSchema = generateBreadcrumbSchema([
+export default async function CompanyProfilePage(props: Props) {
+  const company = await load(props);
+  const { jobs, reviews } = await getCompanyPageContent(company);
+  const breadcrumbs = generateBreadcrumbSchema([
     { name: 'Home', url: 'https://www.thenijobs.com' },
     { name: 'Businesses', url: 'https://www.thenijobs.com/businesses' },
-    ...(company?.category ? [{ name: company.category, url: `https://www.thenijobs.com/businesses/${slugify(company.category)}` }] : []),
-    { name: displayName, url: canonicalCompanyUrl(slug) },
+    { name: company.name, url: canonicalCompanyUrl(company.slug) },
   ]);
-
-  // Organization/LocalBusiness JSON-LD — only for verified companies with real data
-  const companySchema = company ? generateCompanySchema(company) : null;
-
   return (
     <>
-      {/* BreadcrumbList JSON-LD — always rendered server-side */}
-      <script
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: toJsonLdScript(breadcrumbSchema) }}
-      />
-      {/* Organization/LocalBusiness JSON-LD — server-side for Google */}
-      {companySchema && (
-        <script
-          type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: toJsonLdScript(companySchema) }}
-        />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: toJsonLdScript(breadcrumbs) }} />
+      {company.indexable && (
+        <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: toJsonLdScript(generateCompanySchema(company)) }} />
       )}
-      <CompanyProfilePageClient slug={slug} />
+      <CompanyProfileClient company={company} jobs={jobs} reviews={reviews} />
     </>
   );
 }

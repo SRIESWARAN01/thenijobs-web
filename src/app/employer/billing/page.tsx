@@ -44,22 +44,22 @@ import { getPlanBadgeInfo } from '@/components/identity/PlanBadge';
 import PaymentCheckoutModal, { PlanDetails } from '@/components/payment/PaymentCheckoutModal';
 import { PageHeader } from '@/components/dashboard';
 import { useSubscriptionStatus } from '@/hooks/useSubscriptionStatus';
-import { generatePaymentReceiptPDF, ReceiptData } from '@/lib/pdf/receiptGenerator';
-import { getDeterministicBillingSlogan } from '@/lib/billing/sloganLibrary';
+import { downloadReceipt } from '@/lib/api/downloadReceipt';
 import { generateAdminWhatsAppContactUrl } from '@/lib/subscriptionService';
 import { toDate } from '@/lib/firestoreTime';
 import { useToast } from '@/contexts/ToastContext';
+import { usePlanCatalog } from '@/hooks/usePlanCatalog';
 
 interface PlanChangeModalData {
   type: 'upgrade' | 'downgrade' | 'renewal';
   plan: (typeof SUBSCRIPTION_PLANS)[number];
   currentPlan: (typeof SUBSCRIPTION_PLANS)[number];
-  priceDifference?: number;
 }
 
 export default function EmployerBillingPage() {
   const { user } = useAuth();
   const toast = useToast();
+  const { plans, error: pricingError } = usePlanCatalog();
   const [selectedPlan, setSelectedPlan] = useState<PlanDetails | null>(null);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [planChangeModal, setPlanChangeModal] = useState<PlanChangeModalData | null>(null);
@@ -71,9 +71,9 @@ export default function EmployerBillingPage() {
 
   // 2. Fetch active subscriptions
   const { data: subscriptions, loading: subLoading, refresh: refreshSubs } = useCollection<any>('subscriptions', [
-    where('companyId', '==', companyId || ''),
+    where('userId', '==', user?.uid || ''),
     where('status', '==', 'active')
-  ], { skip: !companyId });
+  ], { skip: !user?.uid });
 
   // 3. Fetch company active jobs count
   const { data: jobs } = useCollection<any>('jobs', [
@@ -83,13 +83,18 @@ export default function EmployerBillingPage() {
 
   // 4. Fetch payment history records
   const { data: payments } = useCollection<any>('payments', [
-    where('companyId', '==', companyId || ''),
-    where('status', '==', 'captured')
-  ], { skip: !companyId });
+    where('userId', '==', user?.uid || ''),
+    where('status', 'in', ['captured', 'paid'])
+  ], { skip: !user?.uid });
 
-  const activeSub = subscriptions?.[0];
-  const currentPlanSlug = activeSub ? activeSub.plan : (company?.subscriptionPlan || 'free');
-  const currentPlan = SUBSCRIPTION_PLANS.find(p => p.slug === currentPlanSlug) || SUBSCRIPTION_PLANS[0];
+  const companyPayments = payments.filter((payment) => payment.companyId === companyId ||
+    (!payment.companyId && ['basic', 'standard', 'premium', 'enterprise'].includes(payment.plan)));
+  const activeSub = [...subscriptions].filter((sub) => (!sub.companyId || sub.companyId === companyId) &&
+    (!sub.endDate || (toDate(sub.endDate)?.getTime() ?? 0) > Date.now()))
+    .sort((a, b) => (toDate(b.createdAt)?.getTime() ?? 0) - (toDate(a.createdAt)?.getTime() ?? 0))[0];
+  const currentPlanSlug = company?.subscriptionPlan || activeSub?.plan || 'free';
+  const currentPlan = plans.find(p => p.slug === currentPlanSlug) ||
+    SUBSCRIPTION_PLANS.find(p => p.slug === currentPlanSlug) || SUBSCRIPTION_PLANS[0];
   const subState = useSubscriptionStatus(company, user);
 
   const loading = companyLoading || subLoading;
@@ -109,12 +114,10 @@ export default function EmployerBillingPage() {
   const badgeInfo = getPlanBadgeInfo(currentPlanSlug, isBusinessVerified, company?.verificationStatus);
 
   const handleOpenPlanChange = (plan: (typeof SUBSCRIPTION_PLANS)[number], type: 'upgrade' | 'downgrade' | 'renewal') => {
-    const priceDifference = Math.max(0, plan.price - (currentPlan?.price || 0));
     setPlanChangeModal({
       type,
       plan,
       currentPlan,
-      priceDifference,
     });
   };
 
@@ -139,69 +142,13 @@ export default function EmployerBillingPage() {
    */
   const handleDownloadReceipt = async (paymentItem?: any) => {
     try {
-      const pay = paymentItem || payments?.[0];
-      const targetPlanSlug = pay?.plan || company?.subscriptionPlan || (subState.isPaidActive ? subState.plan : 'standard');
-      const targetPlan = SUBSCRIPTION_PLANS.find(p => p.slug === targetPlanSlug) || currentPlan;
-      const amount = pay?.amount || (targetPlan ? targetPlan.price : 1800);
-
-      const now = new Date();
-      const startDateObj = pay?.createdAt ? (toDate(pay.createdAt) || now) : (subState.subscriptionStartDate || now);
-      const endDateObj = subState.subscriptionEndDate || new Date(startDateObj.getTime() + 365 * 24 * 60 * 60 * 1000);
-
-      const formattedStartDate = startDateObj.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
-      const formattedEndDate = endDateObj.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
-      const formattedDateTime = startDateObj.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-
-      const resolvedAddress = company?.address
-        ? `${company.address}${company.district ? ', ' + company.district : ''}, Tamil Nadu`
-        : (company?.district ? `${company.district}, Tamil Nadu` : 'Theni District, Tamil Nadu');
-
-      const receiptNo = pay?.orderId
-        ? `THENI-REC-${pay.orderId.replace(/[^a-zA-Z0-9]/g, '').slice(-6).toUpperCase()}`
-        : `THENI-REC-${(companyId || 'BILL').slice(-6).toUpperCase()}`;
-
-      let sloganText = pay?.sloganText;
-      let sloganLanguage = pay?.sloganLanguage;
-      let sloganId = pay?.sloganId;
-      let sloganCycle = pay?.sloganCycle;
-
-      if (!sloganText) {
-        const fallbackSlogan = getDeterministicBillingSlogan(receiptNo || pay?.orderId || companyId);
-        sloganText = fallbackSlogan.sloganText;
-        sloganLanguage = fallbackSlogan.sloganLanguage;
-        sloganId = fallbackSlogan.sloganId;
-        sloganCycle = fallbackSlogan.sloganCycle;
-      }
-
-      const receiptData: ReceiptData = {
-        receiptNo,
-        paymentId: pay?.paymentId || 'pay_online_verified',
-        orderId: pay?.orderId || `order_${companyId || 'SUB'}`,
-        amount,
-        planName: targetPlan.name,
-        planSlug: targetPlan.slug,
-        date: formattedDateTime,
-        startDate: formattedStartDate,
-        expiryDate: formattedEndDate,
-        billedTo: company?.name || user?.displayName || 'Business Owner',
-        address: resolvedAddress,
-        phone: company?.phone || (user as any)?.phone || '',
-        gst: company?.gstNumber || '',
-        email: user?.email || company?.email || '',
-        paymentMethod: pay?.paymentMethod || 'Razorpay 256-Bit SSL (UPI / Cards)',
-        status: 'PAID / ACTIVE',
-        sloganText,
-        sloganLanguage,
-        sloganId,
-        sloganCycle,
-      };
-
-      const doc = await generatePaymentReceiptPDF(receiptData);
-      doc.save(`THENIJOBS_Receipt_${receiptData.receiptNo}.pdf`);
-      toast.success('🎉 Official Receipt Downloaded!', `${targetPlan.name} PDF invoice saved.`);
-    } catch (err: any) {
-      console.error('Receipt download error:', err);
-      toast.error('Download Failed', 'Could not generate receipt PDF. Please try again.');
+      const payment = paymentItem || [...companyPayments].filter((item) => !item.purpose || item.purpose === 'subscription')
+        .sort((a, b) => (toDate(b.createdAt)?.getTime() ?? 0) - (toDate(a.createdAt)?.getTime() ?? 0))[0];
+      if (!payment) throw new Error('No verified payment is available for this subscription.');
+      const receipt = await downloadReceipt(payment.paymentId || payment.id);
+      toast.success('Receipt downloaded', receipt.planName);
+    } catch (error) {
+      toast.error('Receipt unavailable', error instanceof Error ? error.message : 'Please try again.');
     }
   };
 
@@ -324,7 +271,7 @@ export default function EmployerBillingPage() {
                   </button>
                 )}
 
-                {(subState.isPaidActive || (payments && payments.length > 0)) && (
+                 {companyPayments.some((payment) => !payment.purpose || payment.purpose === 'subscription') && (
                   <button
                     onClick={() => handleDownloadReceipt()}
                     className="inline-flex items-center gap-2 px-4 py-3 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs transition-all shadow-sm cursor-pointer"
@@ -490,7 +437,8 @@ export default function EmployerBillingPage() {
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-              {SUBSCRIPTION_PLANS.map((plan) => {
+              {pricingError && <p role="alert" className="col-span-full text-slate-700">{pricingError}</p>}
+              {plans.map((plan) => {
                 const isCurrent = plan.slug === currentPlanSlug;
                 const targetIndex = PLAN_HIERARCHY.indexOf(plan.slug as any);
                 const isUpgrade = targetIndex > currentPlanIndex;
@@ -592,7 +540,7 @@ export default function EmployerBillingPage() {
                   Official GST-compliant tax invoices with logo, registered address, start date, ending date, and payment confirmation.
                 </p>
               </div>
-              {(subState.isPaidActive || (payments && payments.length > 0)) && (
+               {companyPayments.some((payment) => !payment.purpose || payment.purpose === 'subscription') && (
                 <button
                   onClick={() => handleDownloadReceipt()}
                   className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-bold transition-all cursor-pointer shrink-0"
@@ -603,7 +551,7 @@ export default function EmployerBillingPage() {
               )}
             </div>
 
-            {payments && payments.length > 0 ? (
+             {companyPayments.length > 0 ? (
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead>
@@ -618,7 +566,7 @@ export default function EmployerBillingPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100">
-                    {payments.map((pay: any) => {
+                     {companyPayments.map((pay: any) => {
                       const payPlan = SUBSCRIPTION_PLANS.find(p => p.slug === pay.plan) || currentPlan;
                       const payDate = pay.createdAt ? (toDate(pay.createdAt) || new Date()) : new Date();
                       const payEnd = subState.subscriptionEndDate || new Date(payDate.getTime() + 365 * 24 * 60 * 60 * 1000);

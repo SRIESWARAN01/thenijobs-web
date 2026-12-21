@@ -152,12 +152,13 @@ describe('THENIJOBS — 15-Day Free Trial, Admin Approval, and Firebase Company 
       // Check Post-Job page lock messaging and actions
       assert.ok(postJobFile.includes('Job Posting Is Locked Awaiting Admin Approval'), 'Post-Job page must render locked header');
       assert.ok(postJobFile.includes('9360519460') || postJobFile.includes('SITE_CONTACT.phone1'), 'Post-Job page must provide primary WhatsApp/Call contact');
-      assert.ok(postJobFile.includes('Secondary Helpline') && (postJobFile.includes('SITE_CONTACT.phone2') || postJobFile.includes('70948 26886')), 'Post-Job page must provide secondary helpline');
+      assert.ok(postJobFile.includes('Secondary Helpline') && (postJobFile.includes('SITE_CONTACT.phone2') || postJobFile.includes('70948 26586')), 'Post-Job page must provide secondary helpline');
       assert.ok(postJobFile.includes('/employer/website'), 'Post-Job page must allow user to preview company website');
 
       // Check Layout banner messaging and actions
-      assert.ok(layoutFile.includes('15-Day Free Trial'), 'Layout must render 15-Day Free Trial banner');
-      assert.ok(layoutFile.includes('Job Posting stays locked until Admin approval') || layoutFile.includes('Job Posting is locked'), 'Layout must state job posting locked');
+      assert.ok(layoutFile.includes('{FREE_TRIAL_NAME}'), 'Layout must render the configured trial banner');
+      assert.ok(layoutFile.includes('Job posting requires business approval'), 'Layout must state the approval requirement');
+      assert.doesNotMatch(layoutFile, /7-day free trial/i);
       assert.ok(layoutFile.includes('9360519460'), 'Layout banner must link to WhatsApp support');
     });
   });

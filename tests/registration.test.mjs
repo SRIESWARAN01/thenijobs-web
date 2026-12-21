@@ -80,8 +80,8 @@ describe('THENIJOBS Registration Page & Role Simplification', () => {
     // Valid numbers
     assert.equal(validatePhone('9360519460').valid, true);
     assert.equal(validatePhone('9360519460').normalized, '+919360519460');
-    assert.equal(validatePhone('+91 70948 26886').valid, true);
-    assert.equal(validatePhone('+91 70948 26886').clean, '7094826886');
+    assert.equal(validatePhone('+91 70948 26586').valid, true);
+    assert.equal(validatePhone('+91 70948 26586').clean, '7094826586');
     assert.equal(validatePhone('6381234567').valid, true);
     assert.equal(validatePhone('8901234567').valid, true);
 

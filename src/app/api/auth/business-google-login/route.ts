@@ -19,7 +19,7 @@ export async function POST(req: NextRequest) {
     const auth = getAdminAuth();
     let decodedToken;
     try {
-      decodedToken = await auth.verifyIdToken(idToken);
+      decodedToken = await auth.verifyIdToken(idToken, true);
     } catch (err: any) {
       console.error('[Business Google Login] Token verification error:', err);
       return NextResponse.json(
@@ -29,7 +29,7 @@ export async function POST(req: NextRequest) {
     }
 
     const verifiedEmail = decodedToken.email;
-    if (!verifiedEmail || decodedToken.email_verified === false) {
+    if (!verifiedEmail || decodedToken.email_verified !== true || decodedToken.firebase.sign_in_provider !== 'google.com') {
       return NextResponse.json(
         { success: false, error: 'A verified Google email address is required.' },
         { status: 400 }

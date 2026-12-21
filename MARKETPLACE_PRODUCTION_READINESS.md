@@ -28,7 +28,7 @@ This document certifies that the **THENIJOBS Hyperlocal Product & Service Market
    - Admin bearer token authorization
    - Seeker privacy masking rules
 2. `tests/business-logic.test.mjs` (9 tests):
-   - Official platform contacts (+91 93605 19460, +91 70948 26886)
+   - Official platform contacts (+91 93605 19460, +91 70948 26586)
    - Annual subscription pricing tiers (₹999, ₹1,800, ₹3,500, ₹5,000)
    - 16 Company Website template assignments
    - Security role hierarchy

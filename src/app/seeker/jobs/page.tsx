@@ -1,7 +1,8 @@
-'use client';
-
+import { connection } from 'next/server';
+import { getJobsForBrowse } from '@/lib/firebase/firestoreServer';
 import JobsBrowseContent from '@/components/jobs/JobsBrowseContent';
 
-export default function SeekerJobsPage() {
-  return <JobsBrowseContent embedded />;
+export default async function SeekerJobsPage() {
+  await connection();
+  return <JobsBrowseContent embedded jobs={await getJobsForBrowse()} />;
 }

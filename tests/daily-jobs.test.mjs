@@ -94,7 +94,7 @@ describe('THENIJOBS Daily Jobs — Search, Filters, Discovery & Workflow Tests',
       isFresher: false,
       isDailyWage: false,
       isExpired: false,
-      whatsapp: '7094826886'
+      whatsapp: '7094826586'
     },
     {
       id: 'job_004',

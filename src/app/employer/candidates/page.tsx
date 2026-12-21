@@ -48,7 +48,7 @@ import { where, orderBy } from 'firebase/firestore';
 import { useToast } from '@/contexts/ToastContext';
 import InterviewConfirmedModal from '@/components/ui/InterviewConfirmedModal';
 import WhatsAppInterviewPassModal from '@/components/employer/WhatsAppInterviewPassModal';
-import { safeExternalUrl } from '@/lib/safeUrl';
+import { ResumeLink } from '@/components/seeker/ResumeLink';
 
 type PipelineStatus = 'all' | 'applied' | 'shortlisted' | 'interview_scheduled' | 'selected' | 'rejected';
 
@@ -110,9 +110,14 @@ function CandidateDetailModal({
   onStatusUpdated: (status: string) => void;
   onOpenInterviewPass?: () => void;
 }) {
-  // RULES-1: users/{uid} is readable only by its owner and admins; employers read the seeker profile
-  // (the rule grants employers/business owners read on seekerProfiles).
-  const { data: profile, loading: profileLoading } = useDocument<any>('seekerProfiles', seekerId);
+  const { data: application, loading: profileLoading } = useDocument<any>('applications', applicationId);
+  const profile = useMemo(() => application ? {
+    ...application,
+    phone: application.seekerPhone,
+    email: application.seekerEmail,
+    taluk: application.seekerTaluk,
+    qualification: application.seekerQualification,
+  } : null, [application]);
   const toast = useToast();
 
   const [savingNotes, setSavingNotes] = useState(false);
@@ -217,6 +222,7 @@ function CandidateDetailModal({
 
       await createNotification({
         userId: seekerId,
+        applicationId,
         type: 'interview',
         title: 'Interview Scheduled! 📅',
         message: `An interview has been scheduled for "${jobTitle}" on ${interviewDate} at ${interviewTime} via ${interviewMode}.`,
@@ -331,14 +337,13 @@ function CandidateDetailModal({
             </a>
           )}
           {resumeUrl ? (
-            <a
-              href={safeExternalUrl(resumeUrl)}
-              target="_blank"
-              rel="noreferrer"
+             <ResumeLink
+               url={resumeUrl}
+               applicationId={applicationId}
               className="py-2.5 px-3 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm transition-all text-center"
             >
-              <FileText size={14} /> View Resume PDF
-            </a>
+               <FileText size={14} /> Open Resume PDF
+             </ResumeLink>
           ) : (
             <span className="py-2.5 px-3 rounded-2xl bg-gray-50 text-slate-500 text-xs font-medium text-center border border-gray-200">
               No Resume Uploaded
@@ -581,29 +586,10 @@ export default function CandidatesPage() {
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [view, setView] = useViewMode('employer-candidates', 'table');
 
-  const handleUpdateStatus = async (appId: string, status: string, seekerId: string, jobTitle: string) => {
+  const handleUpdateStatus = async (appId: string, status: string) => {
     setActionLoading(appId);
     try {
       await updateApplicationStatus(appId, status);
-      
-      let notifyMessage = '';
-      if (status === 'shortlisted') {
-        notifyMessage = `Congratulations! You have been shortlisted for "${jobTitle}".`;
-      } else if (status === 'selected') {
-        notifyMessage = `Great news! You have been selected for "${jobTitle}".`;
-      } else if (status === 'rejected') {
-        notifyMessage = `Thank you for your interest in "${jobTitle}". Unfortunately, the company has decided to move forward with other candidates.`;
-      }
-
-      if (notifyMessage) {
-        await createNotification({
-          userId: seekerId,
-          type: 'application_update',
-          title: `Application Update: ${status.toUpperCase()}!`,
-          message: notifyMessage,
-          actionUrl: '/seeker/applications'
-        });
-      }
       toast.success(`Candidate marked as ${status}!`);
     } catch (err: any) {
       console.error('Update status error:', err);
@@ -975,13 +961,13 @@ export default function CandidatesPage() {
                 },
               ];
               if (curStatus !== 'shortlisted' && curStatus !== 'selected') {
-                items.push({ label: 'Shortlist', icon: Star, separatorBefore: true, onClick: () => handleUpdateStatus(app.id, 'shortlisted', app.seekerId ?? '', app.jobTitle ?? 'this role') });
+                 items.push({ label: 'Shortlist', icon: Star, separatorBefore: true, onClick: () => handleUpdateStatus(app.id, 'shortlisted') });
               }
               if (curStatus !== 'selected') {
-                items.push({ label: 'Hire candidate', icon: CheckCircle, tone: 'success', onClick: () => handleUpdateStatus(app.id, 'selected', app.seekerId ?? '', app.jobTitle ?? 'this role') });
+                 items.push({ label: 'Hire candidate', icon: CheckCircle, tone: 'success', onClick: () => handleUpdateStatus(app.id, 'selected') });
               }
               if (curStatus !== 'rejected') {
-                items.push({ label: 'Reject application', icon: XCircle, tone: 'danger', separatorBefore: true, onClick: () => handleUpdateStatus(app.id, 'rejected', app.seekerId ?? '', app.jobTitle ?? 'this role') });
+                 items.push({ label: 'Reject application', icon: XCircle, tone: 'danger', separatorBefore: true, onClick: () => handleUpdateStatus(app.id, 'rejected') });
               }
               return <ActionMenu label={`Actions for ${app.seekerName ?? 'candidate'}`} items={items} />;
             }}
@@ -1044,6 +1030,7 @@ export default function CandidatesPage() {
               if (passCandidate.seekerId) {
                 await createNotification({
                   userId: passCandidate.seekerId,
+                  applicationId: passCandidate.id,
                   type: 'interview',
                   title: 'Interview Call Pass Issued! 🎟️',
                   message: `Interview call pass for "${passCandidate.jobTitle}" on ${details.interviewDate} at ${details.interviewTime} at ${details.interviewLocation} has been issued.`,

@@ -3,7 +3,10 @@ import LocationCategoryPage from '@/components/seo/LocationCategoryPage';
 import { createCategoryMetadata, getCategoryStaticParams } from '@/lib/seo/locationPageFactory';
 
 // SEO-3: the only thing that distinguishes this route from the other eight.
+
 const LOCATION = 'theni';
+
+export const dynamicParams = false;
 
 export function generateStaticParams() {
   return getCategoryStaticParams();

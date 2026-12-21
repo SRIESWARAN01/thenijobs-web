@@ -15,7 +15,7 @@ let clockSkewSyncPromise: Promise<number> | null = null;
 export async function syncClockSkew(): Promise<number> {
   // Production serverless environments (e.g. Vercel) have synchronized NTP clocks.
   // Never perform module-level network calls or monkey-patch globals in production.
-  if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
+  if (process.env.VERCEL || process.env.NODE_ENV === 'production' || process.env.FIRESTORE_EMULATOR_HOST) {
     return 0;
   }
   if (clockSkewSyncPromise) return clockSkewSyncPromise;
@@ -113,7 +113,7 @@ export function getServiceAccountCredentials(): Record<string, any> | null {
       }
       return parsed;
     } catch (e) {
-      console.error('[firebaseAdmin] FIREBASE_SERVICE_ACCOUNT_KEY is set but is not valid JSON:', (e as any)?.message);
+      console.error('[firebaseAdmin] FIREBASE_SERVICE_ACCOUNT_KEY is set but is not valid JSON.');
     }
   }
 
@@ -129,7 +129,7 @@ export function getServiceAccountCredentials(): Record<string, any> | null {
 
   // 3. Local serviceAccountKey.json (Development environment or local CLI only).
   // Never trace or load a workstation credential into a production deployment.
-  if (process.env.NODE_ENV !== 'production' || !process.env.VERCEL) {
+  if (process.env.NODE_ENV !== 'production' && !process.env.VERCEL) {
     try {
       const candidatePaths = [
         path.join(process.cwd(), 'serviceAccountKey.json'),
@@ -160,11 +160,22 @@ export function getAdminApp(): App {
 
   // Lazy load firebase-admin/app to prevent module evaluation crashes in serverless
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { initializeApp, getApps, cert } = require('firebase-admin/app');
+  const { initializeApp, getApps, cert, applicationDefault } = require('firebase-admin/app');
 
   const existing = getApps();
   if (existing.length > 0) {
     adminApp = existing[0];
+    return adminApp!;
+  }
+
+  // The emulator accepts development tokens. Only enable it with an isolated demo project.
+  if (process.env.FIREBASE_AUTH_EMULATOR_HOST || process.env.FIRESTORE_EMULATOR_HOST) {
+    const projectId = process.env.FIREBASE_PROJECT_ID;
+    if (!projectId?.startsWith('demo-') || !process.env.FIREBASE_AUTH_EMULATOR_HOST ||
+        !process.env.FIRESTORE_EMULATOR_HOST || process.env.VERCEL) {
+      throw new Error('Firebase emulators require both Auth and Firestore and an isolated demo project.');
+    }
+    adminApp = initializeApp({ projectId });
     return adminApp!;
   }
 
@@ -174,7 +185,12 @@ export function getAdminApp(): App {
   }
 
   const credentials = getServiceAccountCredentials();
+  const configuredProject = process.env.FIREBASE_PROJECT_ID || process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID;
   if (!credentials) {
+    if (configuredProject && (process.env.GOOGLE_APPLICATION_CREDENTIALS || process.env.K_SERVICE)) {
+      adminApp = initializeApp({ credential: applicationDefault(), projectId: configuredProject });
+      return adminApp!;
+    }
     throw new Error(
       'FIREBASE_SERVICE_ACCOUNT_KEY is not set. Server-side writes cannot use a real Firebase ' +
       'identity without it — generate one at Firebase Console → Project Settings → ' +
@@ -183,7 +199,10 @@ export function getAdminApp(): App {
   }
 
   try {
-    adminApp = initializeApp({ credential: cert(credentials as any) });
+    if (configuredProject && credentials.project_id !== configuredProject) {
+      throw new Error('Firebase Admin credentials do not match the configured project.');
+    }
+    adminApp = initializeApp({ credential: cert(credentials as any), projectId: credentials.project_id });
     return adminApp!;
   } catch (err: any) {
     console.error('[firebaseAdmin] Failed to initialize Firebase Admin with credentials:', err?.message || err);

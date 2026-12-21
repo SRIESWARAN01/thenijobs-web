@@ -22,7 +22,7 @@ import { signOut } from 'firebase/auth';
 import { auth } from '@/lib/firebase/config';
 import { useNotifications } from '@/contexts/NotificationContext';
 import { useSubscriptionStatus } from '@/hooks/useSubscriptionStatus';
-import { SUBSCRIPTION_PLANS, SITE_CONTACT } from '@/lib/constants';
+import { FREE_TRIAL_NAME, SUBSCRIPTION_PLANS, SITE_CONTACT } from '@/lib/constants';
 import { generateAdminWhatsAppContactUrl, generateAdminWhatsAppEnquiryUrl } from '@/lib/subscriptionService';
 import PaymentCheckoutModal, { PlanDetails } from '@/components/payment/PaymentCheckoutModal';
 import FeatureLockModal from '@/components/employer/FeatureLockModal';
@@ -508,15 +508,15 @@ export default function EmployerLayout({ children }: { children: React.ReactNode
             <h1 className="text-2xl font-black text-gray-900 mt-3">Registration Under Review</h1>
             <p className="text-sm text-gray-600 mt-2 leading-relaxed">
               Your business registration for <strong>&quot;{company.name}&quot;</strong> is being reviewed by THENIJOBS admin.
-              Once approved, your 7-day Standard free trial will begin automatically.
+              Job posting requires business approval and an active trial or plan.
             </p>
           </div>
           <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-left space-y-2">
             <p className="text-xs font-bold text-amber-800 uppercase tracking-wide">What happens next?</p>
             <ul className="text-xs text-amber-700 space-y-1">
               <li>✓ Admin verifies your business details</li>
-              <li>✓ 7-day Standard free trial starts from approval</li>
-              <li>✓ Company website goes live immediately</li>
+              <li>✓ Eligible businesses can use the {FREE_TRIAL_NAME}</li>
+              <li>✓ Your public profile can appear in the business directory</li>
               <li>✓ You can post jobs and manage candidates</li>
             </ul>
           </div>
@@ -723,6 +723,7 @@ export default function EmployerLayout({ children }: { children: React.ReactNode
     '/employer/leads',
     '/employer/billing',
     '/employer/company-profile',
+    '/employer/website',
     '/employer/settings',
   ];
   const isTrialRestricted = subState.isTrialActive && !subState.isPaidActive;
@@ -1031,17 +1032,16 @@ export default function EmployerLayout({ children }: { children: React.ReactNode
           </Link>
         </header>
 
-        {/* 15-Day Free Trial / 7-Day Free Trial Notice Banner (Job Posting stays locked until Admin approval) */}
+        {/* Job posting stays locked until business approval. */}
         {subState.isTrialActive && !subState.isJobPostingAllowed && (
           <div className="bg-gradient-to-r from-amber-500/15 via-orange-500/10 to-amber-500/15 border-b border-amber-200/90 px-4 py-2.5 sm:px-6 shadow-2xs">
             <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2.5 text-xs">
               <div className="flex items-center gap-2 text-amber-950 font-medium">
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[11px] font-black shrink-0 shadow-xs">
-                  🎁 7-Day Free Trial
+                  🎁 {FREE_TRIAL_NAME}
                 </span>
                 <span>
-                  {/* 15-Day Free Trial */}
-                  <strong>{subState.trialDaysRemaining || 7} days remaining</strong>. Your Website preview is accessible! Job Posting stays locked until Admin approval.
+                  <strong>{subState.trialDaysRemaining} days remaining</strong>. You can preview your website. Job posting requires business approval.
                 </span>
               </div>
               <div className="flex items-center gap-2 shrink-0">
@@ -1050,7 +1050,7 @@ export default function EmployerLayout({ children }: { children: React.ReactNode
                     company,
                     user,
                     featureName: 'Job Vacancy Posting',
-                    status: 'Pending Admin Verification (7-Day Free Trial)',
+                    status: `Pending Admin Verification (${FREE_TRIAL_NAME})`,
                   }) /* https://wa.me/919360519460 */}
                   target="_blank"
                   rel="noopener noreferrer"

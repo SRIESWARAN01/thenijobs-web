@@ -106,17 +106,17 @@ export function generateSeoFilename(params: {
 export function generateCompanySEO(company: ServerCompanyData): Metadata {
   const name = company.name || 'Business';
   const category = company.category || '';
-  const district = company.district || 'Theni';
+  const district = company.district || '';
   const description = company.description || '';
   const slug = company.slug || slugify(name);
   const canonical = canonicalCompanyUrl(slug);
   const logoUrl = company.logoUrl || company.coverUrl || '';
   const ogImage = logoUrl || DEFAULT_OG_IMAGE;
 
-  const title = `${name}${category ? ` — ${category}` : ''} in ${district} | ${SITE_NAME}`;
+  const title = `${name} | Jobs & company profile${district ? ` in ${district}` : ''} | ${SITE_NAME}`;
   const metaDesc = description
     ? description.substring(0, 155) + (description.length > 155 ? '…' : '')
-    : `View ${name}'s verified company profile on ${SITE_NAME}. See job openings, products, services, and contact information in ${district}, Tamil Nadu.`;
+    : `Find job openings and contact details for ${name}${district ? ` in ${district}` : ''}. View the verified business profile on ${SITE_NAME}.`;
 
   const keywords = [
     name,
@@ -136,15 +136,15 @@ export function generateCompanySEO(company: ServerCompanyData): Metadata {
     description: metaDesc,
     keywords,
     alternates: { canonical },
-    robots: { index: true, follow: true, 'max-image-preview': 'large' as const, 'max-snippet': -1, 'max-video-preview': -1 },
+    robots: { index: company.indexable, follow: true, 'max-image-preview': 'large' as const, 'max-snippet': -1, 'max-video-preview': -1 },
     openGraph: {
-      title: `${name}${category ? ` — ${category}` : ''} in ${district}`,
+      title,
       description: metaDesc,
       url: canonical,
       type: 'website',
       locale: 'en_IN',
       siteName: SITE_NAME,
-      images: [{ url: ogImage, width: 1200, height: 630, alt: generateImageAlt({ entityType: 'company-logo', entityName: name, location: district }) }],
+      images: [{ url: ogImage, alt: generateImageAlt({ entityType: 'company-logo', entityName: name, location: district }) }],
     },
     twitter: {
       card: 'summary_large_image',
@@ -158,32 +158,33 @@ export function generateCompanySEO(company: ServerCompanyData): Metadata {
 /**
  * Generate Organization/LocalBusiness JSON-LD for an individual company page.
  */
-export function generateCompanySchema(company: ServerCompanyData) {
+export function generateCompanySchema(company: ServerCompanyData, pageUrl?: string) {
   const slug = company.slug || slugify(company.name);
   const companyUrl = canonicalCompanyUrl(slug);
 
   const schema: Record<string, any> = {
     '@context': 'https://schema.org',
-    '@type': 'LocalBusiness',
-    '@id': `${companyUrl}/#organization`,
+    '@type': company.address || company.district ? 'LocalBusiness' : 'Organization',
+    '@id': `${companyUrl}#organization`,
     name: company.name,
-    description: company.description || `${company.name} in ${company.district || 'Theni'}, Tamil Nadu`,
-    url: companyUrl,
+    description: company.description || company.tagline || undefined,
+    url: pageUrl || companyUrl,
   };
 
   if (company.logoUrl) schema.logo = company.logoUrl;
   if (company.coverUrl || company.logoUrl) schema.image = company.coverUrl || company.logoUrl;
   if (company.phone) schema.telephone = company.phone;
   if (company.email) schema.email = company.email;
-  if (company.website) schema.sameAs = [company.website, company.facebook, company.instagram, company.linkedin, company.youtube].filter(Boolean);
-  if (company.foundedYear) schema.foundingDate = String(company.foundedYear);
+  const sameAs = [company.website, company.facebook, company.instagram, company.linkedin, company.youtube].filter(Boolean);
+  if (sameAs.length) schema.sameAs = sameAs;
+  if (/^\d{4}$/.test(company.foundedYear)) schema.foundingDate = company.foundedYear;
 
   if (company.address || company.district) {
     schema.address = {
       '@type': 'PostalAddress',
-      streetAddress: company.address || company.district || 'Theni',
-      addressLocality: company.district || 'Theni',
-      addressRegion: company.state || 'Tamil Nadu',
+      streetAddress: company.address || undefined,
+      addressLocality: company.district || undefined,
+      addressRegion: company.state || undefined,
       addressCountry: 'IN',
     };
   }
@@ -246,6 +247,7 @@ export function generateProductSchemaLD(product: {
   name: string;
   description?: string;
   price?: number;
+  availability?: string;
   imageUrl?: string;
 }, company: ServerCompanyData) {
   const companySlug = company.slug || slugify(company.name);
@@ -272,7 +274,8 @@ export function generateProductSchemaLD(product: {
       '@type': 'Offer',
       price: String(product.price),
       priceCurrency: 'INR',
-      availability: 'https://schema.org/InStock',
+      ...(product.availability === 'in_stock' && { availability: 'https://schema.org/InStock' }),
+      ...(product.availability === 'out_of_stock' && { availability: 'https://schema.org/OutOfStock' }),
       url,
       seller: { '@type': 'Organization', name: company.name },
     };
@@ -338,6 +341,7 @@ export function generateServiceSchemaLD(service: {
   startingPrice?: number;
   imageUrl?: string;
   bannerImageUrl?: string;
+  serviceArea?: string;
 }, company: ServerCompanyData) {
   const companySlug = company.slug || slugify(company.name);
   const url = canonicalServiceUrl(companySlug, service.id);
@@ -349,14 +353,12 @@ export function generateServiceSchemaLD(service: {
     description: service.description || `${service.name} by ${company.name}`,
     url,
     provider: {
-      '@type': 'LocalBusiness',
+      '@type': company.address || company.district ? 'LocalBusiness' : 'Organization',
+      '@id': `${canonicalCompanyUrl(companySlug)}#organization`,
       name: company.name,
       url: canonicalCompanyUrl(companySlug),
     },
-    areaServed: {
-      '@type': 'AdministrativeArea',
-      name: company.district ? `${company.district} District` : 'Theni District',
-    },
+    ...(service.serviceArea && { areaServed: service.serviceArea }),
   };
 
   const imageUrl = service.bannerImageUrl || service.imageUrl;
@@ -419,8 +421,8 @@ export function validateSEOPage(params: {
   // Canonical
   if (!params.canonical) {
     results.push({ status: 'ERROR', field: 'canonical', message: 'Missing canonical URL' });
-  } else if (params.canonical.includes('www.')) {
-    results.push({ status: 'WARNING', field: 'canonical', message: 'Canonical uses www. — should match primary domain' });
+  } else if (params.canonical !== BASE_URL && !params.canonical.startsWith(`${BASE_URL}/`)) {
+    results.push({ status: 'WARNING', field: 'canonical', message: 'Canonical should use https://www.thenijobs.com' });
   } else {
     results.push({ status: 'PASS', field: 'canonical', message: 'Canonical URL present' });
   }

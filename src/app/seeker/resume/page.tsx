@@ -9,11 +9,14 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { useDocument } from '@/hooks/useFirestore';
-import { useUploadFile, useDeleteFile } from '@/hooks/useStorage';
+import { useDeleteFile } from '@/hooks/useStorage';
 import { db } from '@/lib/firebase/config';
-import { doc, setDoc } from 'firebase/firestore';
+import { doc, runTransaction } from 'firebase/firestore';
 import { useToast } from '@/contexts/ToastContext';
 import { PageHeader, PageShell } from '@/components/dashboard';
+import { ResumeLink } from '@/components/seeker/ResumeLink';
+import { sessionHeaders } from '@/lib/api/sessionHeaders';
+import { safeParseResponse } from '@/lib/api/safeResponse';
 
 interface ResumeFile {
   id: string;
@@ -34,7 +37,8 @@ export default function ResumeManagementPage() {
   const { data: seekerProfile, loading: profileLoading } = useDocument<any>('seekerProfiles', uid);
   const resumes: ResumeFile[] = seekerProfile?.resumes || [];
 
-  const { uploadFile, progress: uploadProgress, loading: uploading } = useUploadFile();
+  const [uploading, setUploading] = useState(false);
+  const uploadInProgress = useRef(false);
   const { deleteFile } = useDeleteFile();
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -49,12 +53,14 @@ export default function ResumeManagementPage() {
     setIsDragging(false);
   }, []);
 
-  const saveResumesToDb = async (newResumes: ResumeFile[]) => {
+  const saveResumesToDb = async (update: (resumes: ResumeFile[]) => ResumeFile[]) => {
     if (!uid) return;
     try {
-      await setDoc(doc(db, 'seekerProfiles', uid), {
-        resumes: newResumes
-      }, { merge: true });
+      const profile = doc(db, 'seekerProfiles', uid);
+      await runTransaction(db, async (transaction) => {
+        const current = (await transaction.get(profile)).data();
+        if (current) transaction.update(profile, { resumes: update(current.resumes || []) });
+      });
     } catch (err) {
       console.error('Failed to save resumes:', err);
       toast.error('Failed to update resumes list.');
@@ -62,30 +68,29 @@ export default function ResumeManagementPage() {
   };
 
   const handleUpload = async (file: File) => {
-    if (!uid) return;
+    if (!uid || uploadInProgress.current) return;
+    if (file.size > 4 * 1024 * 1024 || file.type !== 'application/pdf') {
+      toast.error('Choose a PDF document that is 4 MB or smaller.');
+      return;
+    }
+    uploadInProgress.current = true;
+    setUploading(true);
     try {
-      const timestamp = Date.now();
-      const storagePath = `resumes/${uid}/${timestamp}_${file.name}`;
-      const downloadUrl = await uploadFile(file, storagePath, {
-        allowedTypes: ['application/pdf'],
-        maxSizeBytes: 5 * 1024 * 1024
+      const response = await fetch('/api/resumes', {
+        method: 'POST',
+        headers: { ...await sessionHeaders(), 'Content-Type': 'application/pdf', 'x-resume-name': encodeURIComponent(file.name) },
+        body: file,
       });
-
-      const newResume: ResumeFile = {
-        id: timestamp.toString(),
-        name: file.name,
-        uploadDate: new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }),
-        size: `${(file.size / 1024).toFixed(0)} KB`,
-        isDefault: resumes.length === 0,
-        format: file.name.split('.').pop()?.toUpperCase() || 'PDF',
-        url: downloadUrl,
-        storagePath: storagePath
-      };
-
-      await saveResumesToDb([...resumes, newResume]);
+      const result = await safeParseResponse(response);
+      if (!result.ok) throw new Error(result.error || 'Could not upload the resume.');
+      toast.success('Resume uploaded.');
     } catch (err) {
       console.error(err);
       toast.error('Upload failed', (err as Error).message);
+    } finally {
+      uploadInProgress.current = false;
+      setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
@@ -106,26 +111,33 @@ export default function ResumeManagementPage() {
   };
 
   const setAsDefault = async (id: string) => {
-    const updated = resumes.map(r => ({ ...r, isDefault: r.id === id }));
-    await saveResumesToDb(updated);
+    await saveResumesToDb((current) => current.some((resume) => resume.id === id)
+      ? current.map((resume) => ({ ...resume, isDefault: resume.id === id }))
+      : current);
   };
 
   const handleDeleteResume = async (resume: ResumeFile) => {
     if (!confirm(`Are you sure you want to delete "${resume.name}"?`)) return;
 
-    if (resume.storagePath) {
-      try {
-        await deleteFile(resume.storagePath);
-      } catch (err) {
-        console.error('Failed to delete storage file:', err);
+    try {
+      if (resume.storagePath?.startsWith('privateResumes/') && uid) {
+        const response = await fetch(`/api/resumes/${encodeURIComponent(uid)}/${encodeURIComponent(resume.id)}`, {
+          method: 'DELETE', headers: await sessionHeaders(),
+        });
+        if (!response.ok) throw new Error('Could not delete the resume.');
+        return;
       }
+      if (resume.storagePath) {
+        await deleteFile(resume.storagePath);
+      }
+      await saveResumesToDb((current) => {
+        const updated = current.filter((item) => item.id !== resume.id);
+        if (updated[0] && !updated.some((item) => item.isDefault)) updated[0] = { ...updated[0], isDefault: true };
+        return updated;
+      });
+    } catch {
+      toast.error('Could not delete the resume. Please retry.');
     }
-
-    const updated = resumes.filter(r => r.id !== resume.id);
-    if (resume.isDefault && updated.length > 0) {
-      updated[0].isDefault = true;
-    }
-    await saveResumesToDb(updated);
   };
 
   return (
@@ -139,7 +151,7 @@ export default function ResumeManagementPage() {
       {uploading && (
         <div className="glass-card rounded-2xl p-4 border border-emerald-200 bg-emerald-50 flex items-center gap-3">
           <Loader2 size={18} className="text-emerald-600 animate-spin" />
-          <span className="text-xs text-slate-500">Uploading resume... {uploadProgress}%</span>
+          <span className="text-xs text-slate-500" role="status">Uploading resume…</span>
         </div>
       )}
 
@@ -178,7 +190,7 @@ export default function ResumeManagementPage() {
                   {isDragging ? 'Drop your resume here' : 'Drag & drop your resume here'}
                 </p>
                 <p className="text-xs text-gray-505 mt-1">
-                  or <span className="text-emerald-600 font-medium">browse files</span> — PDF only (max 5MB)
+                   or <span className="text-emerald-600 font-medium">browse files</span> — PDF only (max 4 MB)
                 </p>
               </div>
               <input
@@ -247,24 +259,9 @@ export default function ResumeManagementPage() {
                         </button>
                       )}
                       {resume.url && resume.url !== '#' ? (
-                        <>
-                          <button
-                            onClick={() => window.open(resume.url, '_blank')}
-                            className="p-2 rounded-lg text-gray-500 hover:text-blue-600 hover:bg-blue-50 transition-all"
-                            title="Preview"
-                          >
-                            <Eye size={14} />
-                          </button>
-                          <a
-                            href={resume.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="p-2 rounded-lg text-gray-500 hover:text-blue-600 hover:bg-blue-50 transition-all"
-                            title="Download"
-                          >
-                            <Download size={14} />
-                          </a>
-                        </>
+                         <ResumeLink url={resume.url} title="Download PDF" className="p-2 rounded-lg text-gray-500 hover:text-blue-600 hover:bg-blue-50 transition-all">
+                           <Download size={14} />
+                         </ResumeLink>
                       ) : (
                         <Link
                           href="/seeker/resume/builder"

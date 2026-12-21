@@ -24,6 +24,7 @@
     "firebase": "^13.5.1",
     "firebase-admin": "^14.7.0",
     "framer-motion": "^12.40.0",
+    "google-auth-library": "^11.4.1",
     "groq-sdk": "^1.5.0",
     "html2canvas": "^1.4.1",
     "jspdf": "^4.2.1",

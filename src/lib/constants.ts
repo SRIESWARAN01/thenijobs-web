@@ -8,8 +8,8 @@ import type { SubscriptionPlan } from '@/lib/types';
 export const SITE_CONTACT = {
   phone1: '+91 93605 19460',
   phone1Raw: '+919360519460',
-  phone2: '+91 70948 26886',
-  phone2Raw: '+917094826886',
+  phone2: '+91 70948 26586',
+  phone2Raw: '+917094826586',
   whatsapp: '919360519460',
   whatsappUrl: 'https://wa.me/919360519460',
   email: 'info@thenijobs.com',
@@ -22,8 +22,8 @@ export const SITE_CONTACT = {
 };
 
 // ===== FREE TRIAL CONFIGURATION =====
-export const FREE_TRIAL_DURATION_DAYS = 7;
-export const FREE_TRIAL_NAME = '7-Day Free Trial';
+export const FREE_TRIAL_DURATION_DAYS = 15;
+export const FREE_TRIAL_NAME = `${FREE_TRIAL_DURATION_DAYS}-Day Free Trial`;
 
 // ===== DESIGNATED RETAINED ADMIN & PRODUCTION COMPANIES =====
 export const DESIGNATED_RETAINED_ADMIN_UID = 'xNM3lkvzQ5fcgVVZirlC6kkyoSE2';

@@ -366,7 +366,7 @@ describe('THENIJOBS Business Owner Registration & Mandatory Admin Approval', () 
 
     // 2. Client document creation must block pre-approved accounts
     assert.ok(
-      rulesSource.includes("approvalStatus != 'approved'"),
+      rulesSource.includes("d.get('approvalStatus', 'pending') == 'pending'"),
       'Users collection create rule must forbid creating with approvalStatus == approved'
     );
 
@@ -719,7 +719,8 @@ describe('THENIJOBS Business Owner Registration & Mandatory Admin Approval', () 
 
     assert.ok(dashboardSource.includes('useSubscriptionStatus'), 'Must use useSubscriptionStatus');
     assert.ok(dashboardSource.includes('renderSubscriptionCard'), 'Must render subscription card');
-    assert.ok(dashboardSource.includes('15-Day Free Trial Active'), 'Must display 15-day free trial active banner');
+    assert.ok(dashboardSource.includes('{FREE_TRIAL_NAME} Active'), 'Must display the configured trial name in the active banner');
+    assert.doesNotMatch(dashboardSource, /7-day free trial/i);
     assert.ok(dashboardSource.includes('trialDaysRemaining'), 'Must display trialDaysRemaining');
     assert.ok(
       dashboardSource.includes('Account Approved') && dashboardSource.includes('Active'),
@@ -739,6 +740,6 @@ describe('THENIJOBS Business Owner Registration & Mandatory Admin Approval', () 
     assert.ok(rulesSource.includes("'trialDurationDays'"), 'Must protect trialDurationDays');
     assert.ok(rulesSource.includes("'hasUsedFreeTrial'"), 'Must protect hasUsedFreeTrial');
     assert.ok(rulesSource.includes("'paymentStatus'"), 'Must protect paymentStatus');
-    assert.ok(rulesSource.includes("approvalStatus != 'approved'"), 'Must forbid client approval creation');
+    assert.ok(rulesSource.includes("d.get('approvalStatus', 'pending') == 'pending'"), 'Must forbid client approval creation');
   });
 });

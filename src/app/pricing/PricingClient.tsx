@@ -9,12 +9,14 @@ import {
 } from 'lucide-react';
 import Header from '@/components/navigation/Header';
 import BottomNav from '@/components/navigation/BottomNav';
-import { SUBSCRIPTION_PLANS, FEATURE_ACCESS_MATRIX_20_ROWS } from '@/lib/constants';
+import { FREE_TRIAL_DURATION_DAYS, FREE_TRIAL_NAME, type FeatureMatrixRow } from '@/lib/constants';
+import type { SubscriptionPlan } from '@/lib/types';
 import { useAuth } from '@/hooks/useAuth';
 import { useReferral } from '@/hooks/useReferral';
 import { useCollection } from '@/hooks/useFirestore';
 import { where } from 'firebase/firestore';
 import PaymentCheckoutModal, { PlanDetails } from '@/components/payment/PaymentCheckoutModal';
+import { sessionHeaders } from '@/lib/api/sessionHeaders';
 import { safeParseResponse } from '@/lib/api/safeResponse';
 
 const PLAN_ICONS: Record<string, typeof Shield> = {
@@ -26,18 +28,6 @@ const PLAN_ICONS: Record<string, typeof Shield> = {
 
 // Strips the leading emoji glyph off constants.ts badge strings (e.g. "🥈 Silver Verified")
 const stripBadgeEmoji = (badge?: string) => badge?.replace(/^\S+\s*/, '').trim() ?? '';
-
-// Authoritative Feature Comparison Matrix (Complete 20 rows as specified in requirement 3)
-const COMPARISON_MATRIX = FEATURE_ACCESS_MATRIX_20_ROWS.map((row) => ({
-  id: row.id,
-  feature: row.feature,
-  category: row.category,
-  basic: row.basic.accessType === 'Not available' ? '❌' : row.basic.value,
-  standard: row.standard.accessType === 'Not available' ? '❌' : row.standard.value,
-  premium: row.premium.accessType === 'Not available' ? '❌' : row.premium.value,
-  enterprise: row.enterprise.accessType === 'Not available' ? '❌' : row.enterprise.value,
-  highlight: ['jobs', 'products', 'services', 'branches', 'searchPriority', 'staffIds'].includes(row.id),
-}));
 
 const WHY_US = [
   {
@@ -52,34 +42,36 @@ const WHY_US = [
   },
   {
     icon: Zap,
-    title: 'Instant Activation',
-    desc: 'Your membership and limits activate immediately upon server-side payment verification by the Razorpay gateway.',
+    title: 'Payment verification',
+    desc: 'We confirm payment with Razorpay. Your business also needs approval before you can publish jobs.',
   },
 ];
 
 const TRUST_CHIPS = [
   { icon: Lock, label: 'Secure Payments' },
-  { icon: Zap, label: 'Instant Activation' },
+  { icon: Zap, label: 'Annual Plans' },
   { icon: PhoneCall, label: 'Local Theni Support' },
   { icon: BadgeCheck, label: 'Upgrade Anytime' },
 ];
 
 const FAQS = [
   {
-    q: 'Which plan should I choose?',
-    a: 'Basic (₹999/yr) is ideal for startups and new businesses needing 5 active job postings, a digital ID card, and lead capture. Standard (₹1,800/yr) is designed for growing local shops with 10 active jobs, 20 products, 10 services, and 3 branches. Premium (₹3,500/yr) is our most popular choice for established companies, unlocking 50 jobs, 100 products, 50 services, 20 branches, and 25 staff IDs with Gold badge. Enterprise (₹5,000/yr) provides unlimited jobs, products, services, branches, and staff IDs with Platinum Corporate badge and AI company tools for large enterprises and factories.',
+    q: 'Can a business on any plan appear in Google Search?',
+    a: 'Yes. Every plan, including a free trial, allows verified public company profiles and approved, open jobs to appear in our sitemap. Google decides which pages it indexes and where they rank. Private listings and pages that opt out are excluded.',
   },
   {
     q: 'Can I upgrade or downgrade anytime?',
-    a: 'Yes. You can upgrade your plan anytime from your Employer Billing dashboard. Upgrades take effect immediately upon successful payment verification. If you choose a lower tier upon renewal, all your existing listings and data remain safely preserved; however, you will only be able to publish new items within the lower tier\'s limits. Subscriptions are billed annually on a manual renewal basis with no automatic recurring charges.',
+    a: 'Manage upgrades and renewals from your Employer Billing dashboard. Annual plans renew manually. If you choose a lower tier at renewal, its limits apply to new listings.',
   },
   {
     q: 'What payment options are available?',
-    a: 'We accept all major secure Indian payment methods via Razorpay 256-bit SSL encryption, including UPI (Google Pay, PhonePe, Paytm, BHIM), Debit & Credit Cards (Visa, Mastercard, RuPay), Net Banking (across 50+ Indian banks), and popular digital wallets. Your subscription activates automatically once the payment gateway confirms the transaction.',
+    a: 'Razorpay shows the available payment methods, such as UPI, cards and net banking, at checkout. We verify your payment before activating paid benefits.',
   },
 ];
 
-export default function PricingClient() {
+export default function PricingClient({ plans, featureMatrix }: {
+  plans: SubscriptionPlan[]; featureMatrix: FeatureMatrixRow[];
+}) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { user } = useAuth();
@@ -120,19 +112,13 @@ export default function PricingClient() {
     try {
       const res = await fetch('/api/subscription/request-trial', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await sessionHeaders(),
         body: JSON.stringify({
-          userId: user.uid,
           companyId: company?.id,
         }),
       });
       const parsed = await safeParseResponse<{ success?: boolean; error?: string }>(res);
       if (!parsed.ok || (parsed.data && parsed.data.success === false)) {
-        const errMsg = (parsed.error || parsed.data?.error || '').toLowerCase();
-        if (errMsg.includes('already') || errMsg.includes('active')) {
-          router.push('/employer/dashboard');
-          return;
-        }
         alert(parsed.error || parsed.data?.error || 'Failed to request free trial.');
         return;
       }
@@ -148,7 +134,7 @@ export default function PricingClient() {
   useEffect(() => {
     const planParam = searchParams.get('plan');
     if (planParam && user) {
-      const target = SUBSCRIPTION_PLANS.find(p => p.slug === planParam.toLowerCase());
+      const target = plans.find(p => p.slug === planParam.toLowerCase() && p.price > 0);
       if (target) {
         setSelectedPlan({
           name: target.name,
@@ -162,9 +148,9 @@ export default function PricingClient() {
         setIsCheckoutOpen(true);
       }
     }
-  }, [searchParams, user]);
+  }, [searchParams, user, plans]);
 
-  const handleSelectPlan = (plan: (typeof SUBSCRIPTION_PLANS)[number]) => {
+  const handleSelectPlan = (plan: SubscriptionPlan) => {
     if (!user) {
       // Preserve selected plan during login redirect
       const targetUrl = `/pricing?plan=${encodeURIComponent(plan.slug)}`;
@@ -184,7 +170,9 @@ export default function PricingClient() {
     setIsCheckoutOpen(true);
   };
 
-  const basicPlan = SUBSCRIPTION_PLANS.find(p => p.slug === 'basic') || SUBSCRIPTION_PLANS[0];
+  const firstPlan = plans.reduce<SubscriptionPlan | undefined>(
+    (lowest, plan) => !lowest || plan.price < lowest.price ? plan : lowest, undefined,
+  );
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-gray-900 font-sans pb-24 lg:pb-16" style={{ fontFamily: "'Inter', sans-serif" }}>
@@ -203,7 +191,7 @@ export default function PricingClient() {
             Affordable Annual Plans for Local Businesses
           </span>
           <h1 className="mt-4 text-3xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight text-white" style={{ fontFamily: "'Poppins', sans-serif" }}>
-            Simple, Honest Pricing
+            Employer plans and pricing
           </h1>
           <p className="mt-3 text-blue-100 text-sm sm:text-base max-w-xl mx-auto leading-relaxed">
             Grow your company with local job postings, digital ID cards, verified portfolios, and recruitment tools in Theni &amp; Tamil Nadu.
@@ -243,32 +231,30 @@ export default function PricingClient() {
               </div>
               <div>
                 <h4 className="font-bold text-sm">Welcome to THENIJOBS! Account Created</h4>
-                <p className="text-xs text-blue-100 mt-0.5">Select an annual subscription plan below, or request our 7-day Standard Free Trial under admin review.</p>
+                <p className="text-xs text-blue-100 mt-0.5">Choose an annual plan or request our {FREE_TRIAL_DURATION_DAYS}-day free trial.</p>
               </div>
             </div>
           </div>
         )}
 
-        {/* 7-Day Free Trial Option Card */}
-        <div className="max-w-4xl mx-auto mb-8 bg-gradient-to-r from-amber-500/10 via-orange-500/10 to-amber-500/10 border-2 border-amber-400/40 rounded-3xl p-5 sm:p-6 shadow-sm flex flex-col md:flex-row items-center justify-between gap-5">
+        <div id="free-trial" className="max-w-4xl mx-auto mb-8 bg-gradient-to-r from-amber-500/10 via-orange-500/10 to-amber-500/10 border-2 border-amber-400/40 rounded-3xl p-5 sm:p-6 shadow-sm flex flex-col md:flex-row items-center justify-between gap-5">
           <div className="flex items-start gap-4 text-left">
             <div className="w-12 h-12 rounded-2xl bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-md">
               <Sparkles size={24} />
             </div>
             <div>
               <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-extrabold uppercase tracking-wider mb-1">
-                ⭐ 7-Day Free Trial
+                {FREE_TRIAL_NAME}
               </div>
-              <h3 className="text-base sm:text-lg font-bold text-gray-900">
-                Try THENIJOBS Free for 7 Days (Standard Plan)
-              </h3>
+              <h2 className="text-base sm:text-lg font-bold text-gray-900">
+                Try THENIJOBS free for {FREE_TRIAL_DURATION_DAYS} days
+              </h2>
               <p className="text-xs text-gray-600 mt-1 max-w-xl leading-relaxed">
-                Experience 10 active job postings, verified company profile, and WhatsApp lead capture free for 7 days. Trial begins automatically after Admin approval. No upfront payment required.
+                Create your company profile and try employer tools without upfront payment. Your business must be approved before posting jobs.
               </p>
               <div className="flex flex-wrap items-center gap-3 mt-2 text-[11px] text-gray-500 font-medium">
-                <span className="flex items-center gap-1"><Check size={12} className="text-emerald-600" /> 10 Active Jobs</span>
-                <span className="flex items-center gap-1"><Check size={12} className="text-emerald-600" /> 5 Website Templates</span>
-                <span className="flex items-center gap-1"><Check size={12} className="text-emerald-600" /> Starts on Admin Approval</span>
+                <Link className="font-semibold text-blue-800 underline" href="/businesses">See verified businesses</Link>
+                <Link className="font-semibold text-blue-800 underline" href="/jobs">Browse open jobs</Link>
               </div>
             </div>
           </div>
@@ -291,14 +277,15 @@ export default function PricingClient() {
                 ? 'Trial Active (Go to Dashboard)'
                 : hasUsedTrial
                 ? 'Trial Completed (Select Plan Below)'
-                : 'Request 7-Day Free Trial'}
+                : `Request ${FREE_TRIAL_NAME}`}
             </span>
           </button>
         </div>
 
-        {/* Pricing cards: 4 authoritative plans */}
+        {/* Active plans from the same catalog used for checkout */}
         <div id="pricing-cards" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-          {SUBSCRIPTION_PLANS.map((plan) => {
+          {!plans.length && <p className="col-span-full text-center text-slate-700">Annual plans are currently unavailable.</p>}
+          {plans.map((plan) => {
             const isRecommended = plan.recommended;
             const isEnterprise = plan.slug === 'enterprise';
             const BadgeIcon = PLAN_ICONS[plan.icon] ?? Shield;
@@ -307,6 +294,7 @@ export default function PricingClient() {
             return (
               <div
                 key={plan.slug}
+                id={`plan-${plan.slug}`}
                 className={`bg-white rounded-2xl sm:rounded-3xl p-5 sm:p-6 border transition-all flex flex-col justify-between relative ${
                   isRecommended
                     ? 'border-blue-600 ring-2 ring-blue-600/25 shadow-lg lg:-translate-y-2'
@@ -320,7 +308,7 @@ export default function PricingClient() {
                   <div className="absolute -top-3 left-1/2 -translate-x-1/2 whitespace-nowrap">
                     <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[10px] font-extrabold shadow-sm bg-blue-600 text-white uppercase tracking-wider">
                       <Star size={11} fill="currentColor" />
-                      MOST POPULAR
+                      RECOMMENDED
                     </span>
                   </div>
                 ) : isEnterprise ? (
@@ -341,9 +329,9 @@ export default function PricingClient() {
 
                 <div className="space-y-3">
                   <div className="text-center pt-1">
-                    <h3 className="text-lg font-bold text-gray-900" style={{ fontFamily: "'Poppins', sans-serif" }}>
+                    <h2 className="text-lg font-bold text-gray-900" style={{ fontFamily: "'Poppins', sans-serif" }}>
                       {plan.name}
-                    </h3>
+                    </h2>
                     <p className="text-[11px] text-gray-500 mt-0.5 min-h-[32px]">{plan.bestFor}</p>
                   </div>
 
@@ -414,13 +402,14 @@ export default function PricingClient() {
         </div>
 
         {/* Feature Comparison Matrix Table */}
+        {plans.length > 0 && (
         <div id="comparison-matrix" className="mt-14 bg-white rounded-2xl sm:rounded-3xl border border-gray-200 p-4 sm:p-6 shadow-sm">
           <div className="text-center max-w-2xl mx-auto mb-6">
             <h2 className="text-xl font-bold text-gray-900" style={{ fontFamily: "'Poppins', sans-serif" }}>
-              Plan → Feature Access Matrix
+              Compare employer plans
             </h2>
             <p className="text-xs text-gray-500 mt-1">
-              Compare exact resource quotas and feature capabilities across all four annual membership tiers.
+              Compare posting limits and features for each annual plan.
             </p>
           </div>
 
@@ -431,77 +420,35 @@ export default function PricingClient() {
                   <th className="sticky left-0 z-10 bg-gray-50 p-3 font-bold border-b border-gray-200 w-1/3">
                     Feature &amp; Quota
                   </th>
-                  <th className="p-3 font-bold text-center border-b border-gray-200">
-                    Basic<br />
-                    <span className="font-normal text-gray-400">₹999/yr</span>
-                  </th>
-                  <th className="p-3 font-bold text-center border-b border-gray-200">
-                    Standard<br />
-                    <span className="font-normal text-gray-400">₹1,800/yr</span>
-                  </th>
-                  <th className="p-3 font-bold text-center bg-blue-50 text-blue-800 border-b border-blue-200 rounded-t-xl">
-                    <span className="inline-flex items-center gap-1 font-extrabold">
-                      <Star size={11} fill="currentColor" />
-                      Premium
-                    </span>
-                    <br />
-                    <span className="font-normal text-blue-600">₹3,500/yr</span>
-                  </th>
-                  <th className="p-3 font-bold text-center border-b border-gray-200">
-                    Enterprise<br />
-                    <span className="font-normal text-gray-400">₹5,000/yr</span>
-                  </th>
+                  {plans.map(plan => (
+                    <th key={plan.slug} className="p-3 font-bold text-center border-b border-gray-200">
+                      <a href={`#plan-${plan.slug}`} className="text-blue-800 hover:underline">{plan.name}</a><br />
+                      <span className="font-normal text-gray-600">₹{plan.price.toLocaleString('en-IN')}/yr</span>
+                    </th>
+                  ))}
                 </tr>
               </thead>
               <tbody>
-                {COMPARISON_MATRIX.map((row, i) => (
-                  <tr key={i} className={`hover:bg-gray-50/60 ${row.highlight ? 'bg-slate-50/30' : ''}`}>
+                {featureMatrix.map(row => (
+                  <tr key={row.id} className="even:bg-slate-50/30 hover:bg-gray-50/60">
                     <td className="sticky left-0 z-10 bg-white p-3 font-semibold text-gray-900 border-b border-gray-100 shadow-[2px_0_4px_-2px_rgba(15,23,42,0.06)]">
                       {row.feature}
                     </td>
-                    <td className="p-3 text-center border-b border-gray-100">
-                      {row.basic === '✅' ? (
-                        <Check size={15} className="mx-auto text-emerald-600" strokeWidth={2.5} />
-                      ) : row.basic === '❌' ? (
-                        <X size={15} className="mx-auto text-gray-300" strokeWidth={2.5} />
-                      ) : (
-                        <span className="text-gray-700 font-medium">{row.basic}</span>
-                      )}
-                    </td>
-                    <td className="p-3 text-center border-b border-gray-100 font-medium text-gray-800">
-                      {row.standard === '✅' ? (
-                        <Check size={15} className="mx-auto text-emerald-600" strokeWidth={2.5} />
-                      ) : row.standard === '❌' ? (
-                        <X size={15} className="mx-auto text-gray-300" strokeWidth={2.5} />
-                      ) : (
-                        row.standard
-                      )}
-                    </td>
-                    <td className="p-3 text-center bg-blue-50/50 font-bold text-blue-700 border-b border-blue-100">
-                      {row.premium === '✅' ? (
-                        <Check size={15} className="mx-auto text-blue-600" strokeWidth={2.5} />
-                      ) : row.premium === '❌' ? (
-                        <X size={15} className="mx-auto text-gray-300" strokeWidth={2.5} />
-                      ) : (
-                        row.premium
-                      )}
-                    </td>
-                    <td className="p-3 text-center border-b border-gray-100 font-bold text-purple-900">
-                      {row.enterprise === '✅' ? (
-                        <Check size={15} className="mx-auto text-emerald-600" strokeWidth={2.5} />
-                      ) : row.enterprise === '❌' ? (
-                        <X size={15} className="mx-auto text-gray-300" strokeWidth={2.5} />
-                      ) : (
-                        row.enterprise
-                      )}
-                    </td>
+                    {plans.map(plan => {
+                      const cell = plan.slug === 'free' ? undefined : row[plan.slug];
+                      return (
+                        <td key={plan.slug} className={`p-3 text-center border-b border-gray-100 ${plan.recommended ? 'bg-blue-50/50 font-bold text-blue-700' : 'font-medium text-gray-800'}`}>
+                          {!cell || cell.accessType === 'Not available' ? 'Not included' : cell.value}
+                        </td>
+                      );
+                    })}
                   </tr>
                 ))}
               </tbody>
               <tfoot>
                 <tr>
                   <td className="sticky left-0 z-10 bg-white p-3 border-t border-gray-100" />
-                  {SUBSCRIPTION_PLANS.map((plan) => (
+                  {plans.map((plan) => (
                     <td key={plan.slug} className="p-3 text-center border-t border-gray-100">
                       <button
                         type="button"
@@ -521,6 +468,7 @@ export default function PricingClient() {
             </table>
           </div>
         </div>
+        )}
 
         {/* Why us — Trust / Verification Guarantee */}
         <div className="mt-12 grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -552,6 +500,8 @@ export default function PricingClient() {
               >
                 <button
                   type="button"
+                  aria-expanded={openFaq === i}
+                  aria-controls={`pricing-answer-${i}`}
                   onClick={() => setOpenFaq(openFaq === i ? null : i)}
                   className="w-full flex items-center justify-between gap-3 p-4 text-left font-bold text-xs sm:text-sm text-gray-900 cursor-pointer"
                 >
@@ -562,31 +512,30 @@ export default function PricingClient() {
                     <ChevronDown size={16} className="text-gray-400 shrink-0" />
                   )}
                 </button>
-                {openFaq === i && (
-                  <div className="px-4 pb-4 text-xs text-gray-600 leading-relaxed border-t border-gray-100 pt-2">
-                    {faq.a}
-                  </div>
-                )}
+                <div id={`pricing-answer-${i}`} hidden={openFaq !== i} className="px-4 pb-4 text-xs text-gray-600 leading-relaxed border-t border-gray-100 pt-2">
+                  {faq.a}
+                </div>
               </div>
             ))}
           </div>
         </div>
 
         {/* Closing CTA Section */}
+        {firstPlan && (
         <div
           className="mt-14 rounded-2xl sm:rounded-3xl p-6 sm:p-8 text-center text-white relative overflow-hidden shadow-lg"
           style={{ background: 'linear-gradient(135deg, #2563EB, #1D4ED8)' }}
         >
           <h2 className="text-lg sm:text-xl font-extrabold text-white" style={{ fontFamily: "'Poppins', sans-serif" }}>
-            Still deciding? Start with Basic, upgrade whenever you&apos;re ready.
+            Start with {firstPlan.name} and upgrade when you&apos;re ready.
           </h2>
           <p className="text-blue-100 text-xs sm:text-sm mt-1.5 max-w-md mx-auto">
-            Get verified for ₹999/yr. Upgrade in a few clicks from your dashboard.
+            Annual plans start at ₹{firstPlan.price.toLocaleString('en-IN')}. Business verification requires approval.
           </p>
           <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
             <button
               type="button"
-              onClick={() => handleSelectPlan(basicPlan)}
+              onClick={() => handleSelectPlan(firstPlan)}
               className="inline-flex items-center gap-1.5 px-6 py-3 rounded-xl text-xs sm:text-sm font-bold text-blue-700 bg-white hover:bg-blue-50 transition-all shadow-md cursor-pointer"
             >
               Get Started <ArrowRight size={14} />
@@ -599,6 +548,7 @@ export default function PricingClient() {
             </a>
           </div>
         </div>
+        )}
       </div>
 
       {/* Checkout Modal */}

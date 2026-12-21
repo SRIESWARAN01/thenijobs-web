@@ -1,4 +1,5 @@
-import CategoryJobPageClient from '@/components/seo/CategoryJobPageClient';
+import LocationJobs from '@/components/seo/LocationJobs';
+import { notFound } from 'next/navigation';
 import { LOCATIONS_DATA, CATEGORIES_LIST } from '@/components/seo/locationData';
 import { generateBreadcrumbSchema } from '@/lib/seo/jobSchema';
 import { toJsonLdScript } from '@/lib/seo/jsonLd';
@@ -27,9 +28,8 @@ export default function LocationCategoryPage({
   const locationName =
     LOCATIONS_DATA[locationSlug]?.name ??
     locationSlug.charAt(0).toUpperCase() + locationSlug.slice(1);
-  const categoryName =
-    CATEGORIES_LIST.find((c) => c.slug === categorySlug)?.name ??
-    categorySlug.charAt(0).toUpperCase() + categorySlug.slice(1);
+  const categoryName = CATEGORIES_LIST.find((c) => c.slug === categorySlug)?.name;
+  if (!categoryName) notFound();
 
   const breadcrumbSchema = generateBreadcrumbSchema([
     { name: 'Home', url: BASE },
@@ -44,7 +44,7 @@ export default function LocationCategoryPage({
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: toJsonLdScript(breadcrumbSchema) }}
       />
-      <CategoryJobPageClient locationSlug={locationSlug} categorySlug={categorySlug} />
+      <LocationJobs locationSlug={locationSlug} categorySlug={categorySlug} />
     </>
   );
 }

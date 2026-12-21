@@ -47,7 +47,14 @@ export function createCategoryMetadata(locationSlug: string, categorySlug: strin
     name: locationSlug.charAt(0).toUpperCase() + locationSlug.slice(1),
   };
   const catObj = CATEGORIES_LIST.find(c => c.slug === categorySlug);
-  const catName = catObj?.name || (categorySlug.charAt(0).toUpperCase() + categorySlug.slice(1));
+  if (!catObj) {
+    return {
+      title: 'Category Not Found | THENIJOBS',
+      description: 'The requested job category does not exist on THENIJOBS.',
+      robots: { index: false, follow: false },
+    };
+  }
+  const catName = catObj.name;
   const locName = loc.name;
   const canonicalUrl = `https://www.thenijobs.com/jobs-in-${locationSlug}/${categorySlug}`;
 

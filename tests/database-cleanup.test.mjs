@@ -1,11 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
 
 // Authoritative Constants (matching src/lib/constants.ts)
 const DESIGNATED_RETAINED_ADMIN_UID = 'xNM3lkvzQ5fcgVVZirlC6kkyoSE2';
@@ -231,28 +226,11 @@ describe('THENIJOBS — Database Cleanup & Retention Invariant Test Suite', () =
     });
   });
 
-  // ─── 7. Local Disk Backup Integrity Check ───────────────────────────────────
-  describe('Timestamped Backup Integrity', () => {
-    test('Verifies presence and valid JSON structure of disk backup files', () => {
-      const backupDir = path.resolve(__dirname, '../backups/cleanup_backup_2026-10-26T19-11-07-020Z');
-      assert.ok(fs.existsSync(backupDir), 'Backup directory must exist on disk');
-
-      const compFile = path.join(backupDir, 'companies.json');
-      const subFile = path.join(backupDir, 'subscriptions.json');
-
-      assert.ok(fs.existsSync(compFile), 'companies.json backup must exist');
-      assert.ok(fs.existsSync(subFile), 'subscriptions.json backup must exist');
-
-      const comps = JSON.parse(fs.readFileSync(compFile, 'utf8'));
-      const subs = JSON.parse(fs.readFileSync(subFile, 'utf8'));
-
-      assert.equal(comps.length, 8, 'Backup must contain exactly 8 companies');
-      assert.equal(subs.length, 8, 'Backup must contain exactly 8 subscriptions');
-
-      const compIds = new Set(comps.map(c => c.id));
-      for (const retained of RETAINED_PRODUCTION_COMPANIES) {
-        assert.ok(compIds.has(retained.id), `Backup contains company ${retained.name} (${retained.id})`);
-      }
-    });
+  test('The admin retention endpoint counts records and rejects bulk mutations', () => {
+    const source = fs.readFileSync(new URL('../src/app/api/admin/database-cleanup/route.ts', import.meta.url), 'utf8');
+    assert.match(source, /await verifyAdminAuth\(request\)/);
+    assert.match(source, /collection\('subscriptions'\)\.count\(\)\.get\(\)/);
+    assert.match(source, /export function POST\(\)[\s\S]*status: 410/);
+    assert.doesNotMatch(source, /\.(?:delete|set|update|commit)\(/);
   });
 });

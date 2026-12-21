@@ -66,7 +66,7 @@ export default function HomeFooter() {
                 <div className="flex flex-wrap gap-x-2 gap-y-0.5">
                   <a href="tel:+919360519460" className="hover:text-white transition-colors font-medium">+91 93605 19460</a>
                   <span className="text-gray-600 hidden sm:inline">•</span>
-                  <a href="tel:+917094826886" className="hover:text-white transition-colors font-medium">+91 70948 26886</a>
+                  <a href="tel:+917094826586" className="hover:text-white transition-colors font-medium">+91 70948 26586</a>
                 </div>
               </div>
               <div className="flex items-center gap-2 text-sm text-gray-400">

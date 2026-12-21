@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { PageHeader, StatGrid, Stat } from '@/components/dashboard';
 import { useAuth } from '@/hooks/useAuth';
+import { sessionHeaders } from '@/lib/api/sessionHeaders';
 import { useToast } from '@/contexts/ToastContext';
 import {
   getCareerGrowthStats, getSkillCategories, createSkillCategory, updateSkillCategory, deleteSkillCategory,
@@ -558,10 +559,7 @@ export default function AdminCareerGrowthPage() {
       setAiGeneratedText('');
       const res = await fetch('/api/career-growth/ai-assistant', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${currentUser?.uid || 'admin'}`,
-        },
+        headers: await sessionHeaders(),
         body: JSON.stringify({
           contentType: aiType,
           prompt: aiPrompt,

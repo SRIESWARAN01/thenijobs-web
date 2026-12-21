@@ -11,6 +11,7 @@ import { useCollection } from '@/hooks/useFirestore';
 import { updateDocument } from '@/lib/firebase/firestoreService';
 import { useToast } from '@/contexts/ToastContext';
 import { formatDate, toDate, type FirestoreTime } from '@/lib/firestoreTime';
+import { ResumeLink } from '@/components/seeker/ResumeLink';
 import { safeExternalUrl } from '@/lib/safeUrl';
 import {
   Button, Card, EmptyState, PageHeader, PageShell,
@@ -436,15 +437,13 @@ export default function AdminApplicationsPage() {
             <div className="space-y-3">
               <h4 className="font-bold text-slate-900 uppercase tracking-wider text-[10px] text-slate-400">Resume &amp; Cover Letter</h4>
               {(selectedApp.resumeUrl || selectedApp.resume) ? (
-                <a
-                  href={safeExternalUrl(selectedApp.resumeUrl || selectedApp.resume)}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                 <ResumeLink
+                   url={selectedApp.resumeUrl || selectedApp.resume}
                   className="w-full py-3 px-4 rounded-xl border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 font-bold text-xs flex items-center justify-center gap-2 transition-all"
                 >
                   <Download size={15} />
                   <span>Download / View Official Resume</span>
-                </a>
+                 </ResumeLink>
               ) : (
                 <p className="text-xs text-slate-500 italic p-3 bg-slate-50 rounded-xl border border-slate-100">
                   No uploaded resume attachment found for this applicant.

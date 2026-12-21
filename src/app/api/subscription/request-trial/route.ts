@@ -1,213 +1,94 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { getAdminFirestore, FieldValue } from '@/lib/firebase/firebaseAdmin';
+import { NextResponse } from 'next/server';
+import { getAdminFirestore } from '@/lib/firebase/firebaseAdmin';
 import { safeReadRequestBody } from '@/lib/api/safeResponse';
+import { isDocumentId, verifySession } from '@/lib/api/session';
+import { BUSINESS_OWNER_ROLES, isBillingAccountBlocked } from '@/lib/business/companyAccess';
+import { toDate } from '@/lib/firestoreTime';
 import { sendAdminTrialWhatsAppAlert } from '@/lib/notifications/adminWhatsAppAlert';
+import { FREE_TRIAL_DURATION_DAYS } from '@/lib/constants';
 
-export async function POST(req: NextRequest) {
-  try {
-    const body = await safeReadRequestBody<{ userId?: string; companyId?: string }>(req, {});
-    const { userId, companyId } = body;
-
-    if (!userId && !companyId) {
-      return NextResponse.json(
-        { success: false, error: 'User ID or Company ID is required.' },
-        { status: 400 }
-      );
-    }
-
-    const db = getAdminFirestore();
-
-    let existingUserData: Record<string, any> | null = null;
-    let existingCompanyData: Record<string, any> | null = null;
-
-    // 1. Guard against duplicate trial activation
-    if (userId) {
-      const userDoc = await db.collection('users').doc(userId).get();
-      if (userDoc.exists) {
-        existingUserData = userDoc.data() || null;
-        if (existingUserData) {
-          // If already on an active trial, return idempotent success
-          if (existingUserData.subscriptionStatus === 'trial' || existingUserData.accountStatus === 'trial_active') {
-            return NextResponse.json({
-              success: true,
-              message: 'Your 7-Day Free Trial is already active!',
-              status: 'trial_active',
-            });
-          }
-          if (existingUserData.hasUsedFreeTrial || existingUserData.trialStartDate || existingUserData.trialEndDate) {
-            return NextResponse.json(
-              { success: false, error: 'A 7-day free trial has already been used by this account. Please select an annual subscription plan.' },
-              { status: 400 }
-            );
-          }
-        }
-      }
-
-      // Check subscriptions ledger for historical trial
-      const subSnap = await db
-        .collection('subscriptions')
-        .where('userId', '==', userId)
-        .where('paymentMethod', 'in', ['FREE_TRIAL_15_DAYS', 'FREE_TRIAL_7_DAYS'])
-        .limit(1)
-        .get();
-
-      if (!subSnap.empty) {
-        const subData = subSnap.docs[0].data();
-        if (subData?.status === 'trial') {
-          return NextResponse.json({
-            success: true,
-            message: 'Your 7-Day Free Trial is already active!',
-            status: 'trial_active',
-          });
-        }
-        return NextResponse.json(
-          { success: false, error: 'A 7-day free trial has already been recorded for this account. Please select an annual subscription plan.' },
-          { status: 400 }
-        );
-      }
-    }
-
-    const now = new Date();
-    const trialEndDate = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
-
-    let targetCompanyId = companyId;
-    if (!targetCompanyId && userId) {
-      try {
-        const compSnap = await db.collection('companies').where('ownerId', '==', userId).limit(1).get();
-        if (!compSnap.empty) {
-          targetCompanyId = compSnap.docs[0].id;
-        }
-      } catch (err) {
-        console.warn('[request-trial] Could not query company by ownerId:', err);
-      }
-    }
-
-    if (targetCompanyId) {
-      const companyDoc = await db.collection('companies').doc(targetCompanyId).get();
-      if (companyDoc.exists) {
-        existingCompanyData = companyDoc.data() || null;
-        if (existingCompanyData) {
-          if (existingCompanyData.subscriptionStatus === 'trial' || existingCompanyData.accountStatus === 'trial_active') {
-            return NextResponse.json({
-              success: true,
-              message: 'Your 7-Day Free Trial is already active for this company!',
-              status: 'trial_active',
-            });
-          }
-          if (existingCompanyData.trialStartDate || existingCompanyData.trialEndDate) {
-            return NextResponse.json(
-              { success: false, error: 'A 7-day free trial has already been used by this company. Please select an annual subscription plan.' },
-              { status: 400 }
-            );
-          }
-        }
-
-        // Automatic 15-day free trial activates immediately without upfront payment.
-        // Website preview is accessible (isActive: true), but verificationStatus stays pending.
-        await db.collection('companies').doc(targetCompanyId).set({
-          trialRequested: true,
-          requestedPlan: 'standard',
-          subscriptionPlan: 'standard',
-          subscriptionStatus: 'trial',
-          accountStatus: 'trial_active',
-          trialStartDate: now,
-          trialEndDate: trialEndDate,
-          trialStartedAt: now,
-          trialEndsAt: trialEndDate,
-          verificationStatus: 'pending',
-          isVerified: false,
-          isActive: true,
-          updatedAt: FieldValue.serverTimestamp(),
-        }, { merge: true });
-      }
-    }
-
-    if (userId) {
-      // Activate 15-day free trial for user. canPostJobs stays false until Admin approval.
-      await db.collection('users').doc(userId).set({
-        trialRequested: true,
-        selectedPlan: 'trial',
-        requestedPlan: 'standard',
-        subscriptionPlan: 'standard',
-        subscriptionStatus: 'trial',
-        accountStatus: 'trial_active',
-        trialStartDate: now,
-        trialEndDate: trialEndDate,
-        trialStartedAt: now,
-        trialEndsAt: trialEndDate,
-        trialEligible: false,
-        hasUsedFreeTrial: true,
-        trialDurationDays: 7,
-        paymentStatus: 'not_required',
-        approvalStatus: 'pending',
-        isEmployer: true,
-        canPostJobs: false,
-        updatedAt: FieldValue.serverTimestamp(),
-      }, { merge: true });
-    }
-
-    // Record entry in subscriptions collection for tracking
-    try {
-      await db.collection('subscriptions').add({
-        companyId: targetCompanyId || '',
-        companyName: existingCompanyData?.name || existingUserData?.companyName || 'Business Owner',
-        userId: userId || '',
-        plan: 'standard',
-        status: 'trial',
-        paymentStatus: 'free_trial',
-        paymentMethod: 'FREE_TRIAL_7_DAYS',
-        amount: 0,
-        startDate: now,
-        endDate: trialEndDate,
-        autoRenew: false,
-        createdAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-    } catch (subErr) {
-      console.warn('[request-trial] Failed to record subscription entry:', subErr);
-    }
-
-    // Automated WhatsApp alert to Admin for new free trial registration
-    const companyDisplayName = existingCompanyData?.name || existingUserData?.companyName || 'Registered Company';
-    const ownerDisplayName = existingUserData?.name || existingUserData?.displayName || 'Business Owner';
-    const contactPhone = existingCompanyData?.phone || existingUserData?.phone || '';
-    const contactEmail = existingCompanyData?.email || existingUserData?.email || '';
-
-    void sendAdminTrialWhatsAppAlert({
-      companyName: companyDisplayName,
-      ownerName: ownerDisplayName,
-      phone: contactPhone,
-      email: contactEmail,
-      planName: 'Standard Plan (7-Day Free Trial)',
-      trialStartDate: now.toLocaleDateString('en-IN'),
-      trialExpiryDate: trialEndDate.toLocaleDateString('en-IN'),
-    }).catch(() => 0);
-
-    return NextResponse.json({
-      success: true,
-      message: '7-Day Free Trial activated! Your website preview is accessible. Job posting will unlock upon Admin approval.',
-      status: 'trial_active',
-    });
-  } catch (error: any) {
-    console.error('[request-trial] Error requesting free trial:', error);
-    const isAuthErr = error?.message?.includes('UNAUTHENTICATED') || error?.message?.includes('invalid_grant');
-    const userMsg = isAuthErr
-      ? 'Database service authentication is undergoing synchronization. Please verify FIREBASE_SERVICE_ACCOUNT_KEY in Vercel settings and retry.'
-      : (error?.message || 'Failed to request free trial.');
-    return NextResponse.json(
-      { success: false, error: userMsg },
-      { status: 500 }
-    );
+export async function POST(request: Request) {
+  const session = await verifySession(request);
+  if (!session.authorized) return session.response;
+  const uid = session.uid;
+  const { companyId } = await safeReadRequestBody<{ companyId?: unknown }>(request, {});
+  if (companyId !== undefined && !isDocumentId(companyId)) {
+    return NextResponse.json({ success: false, error: 'Invalid company reference.' }, { status: 400 });
   }
-}
 
-export async function OPTIONS() {
-  return new NextResponse(null, {
-    status: 204,
-    headers: {
-      Allow: 'POST, OPTIONS',
-      'Access-Control-Allow-Methods': 'POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-    },
-  });
+  try {
+    const db = getAdminFirestore();
+    const userRef = db.collection('users').doc(uid);
+    const trialRef = db.collection('subscriptions').doc(`trial_${uid}`);
+    const now = new Date();
+    const trialEndDate = new Date(now.getTime() + FREE_TRIAL_DURATION_DAYS * 86_400_000);
+    const result = await db.runTransaction(async (transaction) => {
+      const user = (await transaction.get(userRef)).data();
+      if (!user || !BUSINESS_OWNER_ROLES.includes(user.role) || isBillingAccountBlocked(user)) return { outcome: 'denied' as const };
+
+      let targetId = companyId || user.companyId || '';
+      if (!targetId) {
+        const owned = await transaction.get(db.collection('companies').where('ownerId', '==', uid).limit(2));
+        if (owned.size > 1) return { outcome: 'choose_company' as const };
+        targetId = owned.docs[0]?.id || '';
+      }
+      const companyRef = isDocumentId(targetId) ? db.collection('companies').doc(targetId) : null;
+      const company = companyRef ? (await transaction.get(companyRef)).data() : undefined;
+      if (companyRef && (!company || company.ownerId !== uid || isBillingAccountBlocked(company))) {
+        return { outcome: 'denied' as const };
+      }
+      if (user.paymentStatus === 'paid' || company?.paymentStatus === 'paid') return { outcome: 'used' as const };
+
+      const previousEnd = toDate(company?.trialEndDate || company?.trialEndsAt || user.trialEndDate || user.trialEndsAt);
+      if (previousEnd && previousEnd > now) return { outcome: 'active' as const };
+      const previousTrial = await transaction.get(trialRef);
+      const legacyTrials = await transaction.get(db.collection('subscriptions').where('userId', '==', uid)
+        .where('paymentMethod', 'in', ['FREE_TRIAL_7_DAYS', 'FREE_TRIAL_15_DAYS']).limit(1));
+      if (previousTrial.exists || !legacyTrials.empty || user.hasUsedFreeTrial || previousEnd ||
+          user.trialStartDate || company?.trialStartDate) return { outcome: 'used' as const };
+
+      const trial = {
+        subscriptionPlan: 'standard', subscriptionStatus: 'trial', accountStatus: 'trial_active',
+        trialRequested: true, requestedPlan: 'standard', trialStartDate: now, trialStartedAt: now,
+        trialEndDate, trialEndsAt: trialEndDate, paymentStatus: 'not_required', updatedAt: now,
+      };
+      transaction.update(userRef, {
+        ...trial, selectedPlan: 'trial', trialEligible: false, hasUsedFreeTrial: true, trialDurationDays: FREE_TRIAL_DURATION_DAYS,
+      });
+      if (companyRef) transaction.update(companyRef, trial);
+      transaction.create(trialRef, {
+        userId: uid, companyId: targetId, companyName: company?.name || user.companyName || '',
+        plan: 'standard', status: 'trial', paymentStatus: 'free_trial', paymentMethod: `FREE_TRIAL_${FREE_TRIAL_DURATION_DAYS}_DAYS`,
+        amount: 0, startDate: now, endDate: trialEndDate, autoRenew: false, createdAt: now, updatedAt: now,
+      });
+      transaction.create(db.collection('notifications').doc(`trial_${uid}`), {
+        userId: 'admin', type: 'system', title: 'New business trial',
+        message: `A business started its ${FREE_TRIAL_DURATION_DAYS}-day trial. Review the registration in Business Approvals.`,
+        actionUrl: '/admin/business-approvals', read: false, createdAt: now,
+      });
+      return { outcome: 'created' as const, companyName: company?.name || user.companyName || '' };
+    });
+
+    if (result.outcome === 'denied') {
+      return NextResponse.json({ success: false, error: 'Only the registered business owner can request this trial.' }, { status: 403 });
+    }
+    if (result.outcome === 'used' || result.outcome === 'choose_company') {
+      const error = result.outcome === 'used'
+        ? 'This account has used its trial or has a paid subscription.'
+        : 'Select a company before starting a trial.';
+      return NextResponse.json({ success: false, error }, { status: 409 });
+    }
+
+    if (result.outcome === 'created' && !process.env.FIRESTORE_EMULATOR_HOST && (process.env.WHATSAPP_API_URL || process.env.WHATSAPP_WEBHOOK_URL)) {
+      await sendAdminTrialWhatsAppAlert({ companyName: result.companyName }).catch(() => false);
+    }
+    return NextResponse.json({
+      success: true, status: 'trial_active',
+      message: result.outcome === 'active' ? 'Your free trial is already active.' :
+        `Your ${FREE_TRIAL_DURATION_DAYS}-day trial is active. Job posting requires admin approval.`,
+    });
+  } catch (error) {
+    console.error('[Trial] Could not request a trial', error);
+    return NextResponse.json({ success: false, error: 'Could not request a trial. Please try again.' }, { status: 503 });
+  }
 }

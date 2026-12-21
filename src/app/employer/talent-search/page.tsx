@@ -1,16 +1,14 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Search, MapPin, Lock, User, Award, Clock, Loader2, Phone, Mail, Sparkles, X } from 'lucide-react';
-import { useAuth } from '@/hooks/useAuth';
 import { useEmployerCompany } from '@/hooks/useEmployerCompany';
-import { useCollection } from '@/hooks/useFirestore';
-import { where } from 'firebase/firestore';
+import { safeApiFetch } from '@/lib/api/safeResponse';
+import { sessionHeaders } from '@/lib/api/sessionHeaders';
 import Link from 'next/link';
 import { EmptyState } from '@/components/dashboard';
 
 export default function TalentSearchPage() {
-  const { user } = useAuth();
   const [search, setSearch] = useState('');
   const [districtFilter, setDistrictFilter] = useState('All Districts');
   const [expFilter, setExpFilter] = useState('All Experience');
@@ -20,10 +18,34 @@ export default function TalentSearchPage() {
   // 1. Fetch employer's company to check premium status
   const { company: canonicalComp, loading: companyLoading } = useEmployerCompany();
   const company = canonicalComp;
-  const isPremiumCompany = company?.isPremium === true;
+  const companyId = company?.id;
+  const [isPremiumCompany, setPremiumCompany] = useState(false);
+  const [seekerProfiles, setSeekerProfiles] = useState<any[]>([]);
+  const [profilesLoading, setProfilesLoading] = useState(true);
+  const [profileError, setProfileError] = useState('');
 
-  // 2. Fetch seeker profiles
-  const { data: seekerProfiles, loading: profilesLoading } = useCollection<any>('seekerProfiles');
+  useEffect(() => {
+    if (companyLoading) return;
+    const controller = new AbortController();
+    async function load() {
+      try {
+        const response = await safeApiFetch<{ candidates: any[]; showContact: boolean }>(
+          `/api/talent?companyId=${encodeURIComponent(companyId || '')}`,
+          { headers: await sessionHeaders(), signal: controller.signal },
+        );
+        if (controller.signal.aborted) return;
+        if (!response.ok || !response.data) throw new Error(response.error || 'Could not load candidates.');
+        setSeekerProfiles(response.data.candidates);
+        setPremiumCompany(response.data.showContact);
+      } catch (error) {
+        if (!controller.signal.aborted) setProfileError(error instanceof Error ? error.message : 'Could not load candidates.');
+      } finally {
+        if (!controller.signal.aborted) setProfilesLoading(false);
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, [companyId, companyLoading]);
 
   const districts = ['All Districts', ...Array.from(new Set(seekerProfiles.map((p: any) => p.district).filter(Boolean)))];
   
@@ -68,6 +90,7 @@ export default function TalentSearchPage() {
         <h1 className="text-2xl font-bold text-gray-900 font-outfit">Candidate Resume Bank</h1>
         <p className="text-sm text-slate-500 mt-1">Skill, location, experience filter மூலம் suitable candidates-ஐ வேகமாக கண்டுபிடிக்கலாம்.</p>
       </div>
+      {profileError && <p role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">{profileError}</p>}
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         {[
